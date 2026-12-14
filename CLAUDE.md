@@ -343,3 +343,11 @@ git push origin main
   vacía para Mentos, pedido a cero, historial con modo tf, volver a descargar, repetir con su proveedor, y Barcelona intacta).
 - **Trampas:** `pedidos.js`, `pedidos-export.js`, `app.js` y `sw.js` son CRLF. En las pruebas de navegador hay que esperar a que `init()` termine
   (la Lista pintada) antes de cambiar de pestaña: `switchTab('lista')` del final del arranque pisa lo que se haya pulsado antes.
+
+### 2026-12-14 — Cada export pregunta quién, de qué terminal y qué es (Jose: «nadie se acuerda de cambiar el nombre ni de mirar la terminal»)
+- **Problema:** `itr` se preguntaba una sola vez y quedaba fijo; `ic_user` igual. Una devolución de la D salió como MSC. La comparativa leía `itc`, clave que nadie escribía, y salía sin terminal.
+- **Ahora:** `pedirDatosExport()` (`js/export-datos.js`, hoja) + `js/export-core.js` (puro, `tests/export-core.test.mjs`). Se abre en CADA export y empieza vacía: nombre (o uno de los 6 últimos, clave `ic_users`), terminal y, en «Exportar inventario», tipo inventario/devolución/traspaso (traspaso pide destino). El botón dice lo que falta o lo que va a salir. Un código pistoleado no vale como nombre. Aviso naranja si hay líneas contadas otro día.
+- **Excel:** `conteos_…` (inventario, igual que siempre), `devolucion_<term>_…`, `traspaso_<term>_a_<term>_…`. Columnas nuevas SIEMPRE al final: `Tipo` (conteos), `Terminal` (modificaciones), `Usuario` y `Terminal` (comparativa). La hoja sigue llamándose `conteos`.
+- **Pedidos** (Barcelona y Tenerife): misma pregunta antes de la hoja de exportar; los chips de terminal de esa hoja pasan a «👤 quién · Terminal · Cambiar».
+- Exportar no borra el conteo. `ensureTerminal` de Resumen se ha quitado.
+- **Pruebas:** `node --test tests/*.mjs` 55 · navegador: scratchpad de Claude `expt/scripts/humo_export.mjs`, 32 checks.

@@ -2,13 +2,14 @@
 // y quedan en el historial) y hoja «📜 Historial de pedidos» (ver, repetir sumando al pedido en curso, volver a
 // descargar el Excel, borrar). El historial vive en este dispositivo (localStorage 'ioh'), como el propio pedido.
 // La lógica pura está en pedidos-core.js. Pedido de Jose del 23-09-2026 (la encargada mezclaba proveedores en un pedido).
+import { pedirDatosExport } from './export-datos.js';
 import { openSheet, closeSheet, toast, esc } from './ui.js';
 import { agruparPorProveedor, filasExcel, nombreArchivo, nuevaEntradaHistorial, recortaHistorial,
          quitarDelPedido, repetirEnPedido, fechaHoy, fmtFecha, HIST_KEY, HIST_MAX, pedidoUnico, filasExcelTF } from './pedidos-core.js';
 import { PROVEEDORES_TF } from './proveedores-tf.js';
 import { getEquivs, getAlias } from './equivs.js';
 
-import { TERMINALS, defaultTerminal } from './terminales.js';
+import { defaultTerminal } from './terminales.js';
 import { getTienda } from './tienda.js';
 const getOrders   = () => JSON.parse(localStorage.getItem('io') || '{}');
 const saveOrders  = (o) => localStorage.setItem('io', JSON.stringify(o));
@@ -93,7 +94,7 @@ function openExportSheetTF(all, onChange) {
     openSheet(`
       <div class="ph-title">⬇ Excel del pedido</div>
       <div class="ph-sub">Un solo Excel con todo el pedido para el proveedor que elijas. Al exportarlo, el pedido se queda a cero y queda guardado en el historial para repetirlo.</div>
-      <div class="ph-terms">${TERMINALS.map((t) => `<button class="chip ${t === term ? 'on' : 'off'}" data-term="${t}">Term. ${t}</button>`).join('')}</div>
+      <div class="xd-quien">👤 ${esc(getUser())} · Terminal ${term} <button type="button" id="ph-cambiar">Cambiar</button></div>
       <div class="ph-provbar"><span>Proveedor<br>del pedido</span>${selectorProveedorHtml('ph-prov')}</div>
       <div class="ph-list"><div class="ph-row">
         <div class="ph-info">
@@ -105,7 +106,7 @@ function openExportSheetTF(all, onChange) {
       <div class="ph-meta" style="text-align:center;margin-top:8px">El Excel lleva el código Proxium y el código del proveedor de cada artículo (vacío si ese proveedor no lo tiene asociado).</div>
     `);
     const box = document.getElementById('sheet-content');
-    box.querySelectorAll('[data-term]').forEach((b) => b.addEventListener('click', () => { setTerminal(b.dataset.term); pinta(); }));
+    document.getElementById('ph-cambiar').addEventListener('click', () => openExportSheet(all, onChange));
     document.getElementById('ph-prov')?.addEventListener('change', (e) => { setProveedorTF(e.target.value, e.target); pinta(); if (onChange) onChange(); });
     document.getElementById('ph-tf')?.addEventListener('click', async () => {
       const b = document.getElementById('ph-tf'); b.disabled = true; b.textContent = '…';
@@ -117,8 +118,20 @@ function openExportSheetTF(all, onChange) {
 }
 
 // ── Hoja «Exportar pedido» ────────────────────────────────────────────────────
+// Antes de nada pregunta quién hace el pedido y para qué terminal: no se hereda del pedido anterior (14-12-2026)
 export function openExportSheet(all, onChange) {
-  if (getTienda() === 'tf') { openExportSheetTF(all, onChange); return; }   // 🏝 Tenerife: un Excel para el proveedor elegido
+  const n = Object.values(getOrders()).filter((q) => q > 0);
+  if (!n.length) { toast('El pedido está vacío', 'amber'); return; }
+  pedirDatosExport({ titulo: '⬇ Exportar pedido', accion: 'Continuar', pregunta: '¿Quién hace el pedido?', preguntaTerm: '¿Para qué terminal es?',
+    resumen: `${n.length} artículo${n.length === 1 ? '' : 's'} · ${n.reduce((a, b) => a + b, 0)} unidades` }, (d) => {
+    setTerminal(d.terminal);
+    if (onChange) onChange();
+    if (getTienda() === 'tf') openExportSheetTF(all, onChange);   // 🏝 Tenerife: un Excel para el proveedor elegido
+    else openExportSheetBCN(all, onChange);
+  });
+}
+
+function openExportSheetBCN(all, onChange) {
   const pinta = () => {
     const grupos = agruparPorProveedor(getOrders(), all);
     if (!grupos.length) { closeSheet(); toast('El pedido está vacío', 'amber'); return; }
@@ -127,7 +140,7 @@ export function openExportSheet(all, onChange) {
     openSheet(`
       <div class="ph-title">⬇ Exportar pedido</div>
       <div class="ph-sub">Un Excel por proveedor. Al exportarlo, sus líneas se quitan del pedido en curso y quedan guardadas en el historial.</div>
-      <div class="ph-terms">${TERMINALS.map((t) => `<button class="chip ${t === term ? 'on' : 'off'}" data-term="${t}">Term. ${t}</button>`).join('')}</div>
+      <div class="xd-quien">👤 ${esc(getUser())} · Terminal ${term} <button type="button" id="ph-cambiar">Cambiar</button></div>
       <div class="ph-list">
         ${grupos.map((g, i) => `
           <div class="ph-row">
@@ -143,7 +156,7 @@ export function openExportSheet(all, onChange) {
         <div class="ph-meta" style="text-align:center;margin-top:8px">Si el móvil pregunta si permite varias descargas, di que sí.</div>` : ''}
     `);
     const box = document.getElementById('sheet-content');
-    box.querySelectorAll('[data-term]').forEach((b) => b.addEventListener('click', () => { setTerminal(b.dataset.term); pinta(); }));
+    document.getElementById('ph-cambiar').addEventListener('click', () => openExportSheet(all, onChange));
     box.querySelectorAll('.ph-dl').forEach((b) => b.addEventListener('click', async () => {
       b.disabled = true; b.textContent = '…';
       await exportarGrupo(grupos[+b.dataset.i], getTerminal(), onChange);

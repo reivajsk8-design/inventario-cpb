@@ -4,7 +4,8 @@ import { getStock }            from './stock.js';
 import { openSheet, closeSheet, toast, esc } from './ui.js';
 import { openExportSheet, getHistory } from './pedidos-export.js';
 import { getTienda, tiendaNombre, openCambiarTienda } from './tienda.js';
-import { TERMINALS } from './terminales.js';
+import { pedirDatosExport } from './export-datos.js';
+import { nombreFichero, tipoTexto, resumenConteos } from './export-core.js';
 
 function totalQtyResumen(v) {
   if (!v) return 0;
@@ -102,17 +103,24 @@ function render() {
     </button>
   `;
 
-  document.getElementById('btn-exp-counts').addEventListener('click', () =>
-    ensureTerminal('itr', () => exportExcel('conteos', buildCountsRows(counts), localStorage.getItem('itr') || '')));
+  document.getElementById('btn-exp-counts').addEventListener('click', () => {
+    const r = resumenConteos(counts);
+    if (!r.refs) { toast('No hay nada contado', 'amber'); return; }
+    pedirExport('conteos', {
+      titulo: '⬇ Exportar lo contado', conTipo: true,
+      resumen: `${r.refs} artículo${r.refs === 1 ? '' : 's'} · ${r.uds} unidades`,
+      aviso: r.otroDia ? `${r.otroDia} de ${r.refs} se contaron otro día (desde el ${r.desde}). Comprueba que no sean de otra persona.` : '',
+    }, (d) => buildCountsRows(counts, d));
+  });
 
   // Pedidos: un Excel por proveedor (misma hoja que en la pestaña Pedidos); las líneas exportadas pasan al historial
   document.getElementById('btn-exp-orders').addEventListener('click', () => openExportSheet(_all, render));
 
   document.getElementById('btn-exp-edits')?.addEventListener('click', () =>
-    ensureTerminal('itr', () => exportExcel('modificaciones', buildEditsRows(editOvr), localStorage.getItem('itr') || '')));
+    pedirExport('modificaciones', { titulo: '✏️ Exportar modificaciones', resumen: `${editCount} artículos modificados` }, (d) => buildEditsRows(editOvr, d)));
 
   document.getElementById('btn-exp-new')?.addEventListener('click', () =>
-    ensureTerminal('itr', () => exportExcel('articulos_nuevos', buildNewArtsRows(newArts), localStorage.getItem('itr') || '')));
+    pedirExport('articulos_nuevos', { titulo: '✦ Exportar artículos nuevos', resumen: `${newCount} artículos nuevos` }, (d) => buildNewArtsRows(newArts, d)));
 
   document.getElementById('btn-change-tienda').addEventListener('click', () => openCambiarTienda(render));
 
@@ -142,15 +150,23 @@ function render() {
   document.getElementById('btn-manage-data').addEventListener('click', openManageSheet);
 }
 
-function buildCountsRows(counts) {
-  const user     = localStorage.getItem('ic_user') || '';
-  const terminal = localStorage.getItem('itr') || '';
+// Pregunta siempre nombre y terminal (y qué es, en los conteos) antes de sacar el Excel
+function pedirExport(name, opciones, filas) {
+  pedirDatosExport(opciones, (d) => {
+    localStorage.setItem('itr', d.terminal);
+    exportExcel(name, filas(d), d);
+    render();
+  });
+}
+
+function buildCountsRows(counts, d) {
+  const { user, terminal } = d;
   // Si hay stock del sistema cargado (PROXIUM), el export lleva también
   // "Stock sistema" y "Diferencia" (contado − stock); si no, quedan vacías.
   const stock    = getStock();
   const hayStock = Object.keys(stock).length > 0;
   return [
-    ['Usuario', 'Terminal', 'REF', 'Nombre', 'EAN', 'Ref. Proveedor', 'Familia', 'Almacén', 'Tienda', 'Total', 'Stock sistema', 'Diferencia', 'Notas'],
+    ['Usuario', 'Terminal', 'REF', 'Nombre', 'EAN', 'Ref. Proveedor', 'Familia', 'Almacén', 'Tienda', 'Total', 'Stock sistema', 'Diferencia', 'Notas', 'Tipo'],
     ...Object.entries(counts)
       .filter(([, v]) => totalQtyResumen(v) > 0)
       .map(([ref, v]) => {
@@ -161,7 +177,7 @@ function buildCountsRows(counts) {
         const sys = hayStock && stock[ref] !== undefined ? stock[ref] : '';
         const dif = sys === '' ? '' : tot - sys;
         return [user, terminal, ref, p.name || '', p.ean || '', p.proxium || '', p.family || '',
-                alm, tie, tot, sys, dif, v.notes || ''];
+                alm, tie, tot, sys, dif, v.notes || '', tipoTexto(d)];
       }),
   ];
 }
@@ -180,77 +196,26 @@ function buildOrdersRows(orders) {
   ];
 }
 
-function buildNewArtsRows(newArts) {
-  const user     = localStorage.getItem('ic_user') || '';
-  const terminal = localStorage.getItem('itr') || '';
+function buildNewArtsRows(newArts, { user, terminal }) {
   return [
     ['Usuario', 'Terminal', 'PROXIUM', 'Nombre', 'EAN', 'Familia', 'Ref. Proveedor', 'PVP', 'Coste', 'IVA (%)'],
     ...newArts.map(p => [user, terminal, p.ref, p.name, p.ean || '', p.family || '', p.proxium || '', p.pvp || 0, p.cost || 0, p.iva ?? 21]),
   ];
 }
 
-function buildEditsRows(editOvr) {
+function buildEditsRows(editOvr, { user, terminal }) {
   // Exporta los artículos modificados con todos sus campos actuales (post-edición)
   // para que el admin pueda actualizar PROXIUM con los datos corregidos
-  const user = localStorage.getItem('ic_user') || '';
   return [
-    ['Usuario', 'REF', 'Nombre', 'EAN', 'Familia', 'PROXIUM', 'PVP', 'Coste', 'IVA', 'Campos modificados'],
+    ['Usuario', 'REF', 'Nombre', 'EAN', 'Familia', 'PROXIUM', 'PVP', 'Coste', 'IVA', 'Campos modificados', 'Terminal'],
     ...Object.entries(editOvr)
       .map(([ref, ovr]) => {
         const p = _all.find(x => x.ref === ref) || {};
         const camposModificados = Object.keys(ovr).join(', ');
         return [user, ref, p.name || '', p.ean || '', p.family || '', p.proxium || '',
-                p.pvp || 0, p.cost || 0, p.iva || 0, camposModificados];
+                p.pvp || 0, p.cost || 0, p.iva || 0, camposModificados, terminal];
       }),
   ];
-}
-
-// Terminales (D, MSC, E, TF): lista única en js/terminales.js
-
-function ensureTerminal(terminalKey, onConfirmed) {
-  const savedTerm = localStorage.getItem(terminalKey) || '';
-
-  if (savedTerm) { onConfirmed(); return; }
-
-  let _term = '';
-
-  openSheet(`
-    <div style="font-size:0.95rem;font-weight:700;color:var(--text);margin-bottom:6px">Selecciona terminal</div>
-    <div style="font-size:0.7rem;color:var(--text3);margin-bottom:16px">Se guardará para los próximos exports.</div>
-
-    <div style="display:flex;gap:8px;margin-bottom:18px">
-      ${TERMINALS.map(t => `
-        <button data-term="${t}" style="
-          flex:1;padding:16px;border-radius:10px;font-size:1rem;font-weight:800;
-          background:var(--surface2);color:var(--text3)">
-          ${t}
-        </button>`).join('')}
-    </div>
-
-    <button id="exp-confirm" class="add-btn" style="opacity:0.4" disabled>
-      Exportar →
-    </button>
-  `);
-
-  document.querySelectorAll('[data-term]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      _term = btn.dataset.term;
-      document.querySelectorAll('[data-term]').forEach(b => {
-        b.style.background = b.dataset.term === _term ? 'var(--accent)' : 'var(--surface2)';
-        b.style.color      = b.dataset.term === _term ? '#fff' : 'var(--text3)';
-      });
-      const confirmBtn = document.getElementById('exp-confirm');
-      confirmBtn.disabled      = false;
-      confirmBtn.style.opacity = '1';
-    });
-  });
-
-  document.getElementById('exp-confirm').addEventListener('click', () => {
-    if (!_term) return;
-    localStorage.setItem(terminalKey, _term);
-    closeSheet();
-    onConfirmed();
-  });
 }
 
 function detectFamilia(rows) {
@@ -263,28 +228,24 @@ function detectFamilia(rows) {
   return '';
 }
 
-function exportExcel(name, rows, terminal = '') {
+function exportExcel(name, rows, datos) {
   if (!window.XLSX) {
     const s = document.createElement('script');
     s.src = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
-    s.onload = () => doExport(name, rows, terminal);
+    s.onload = () => doExport(name, rows, datos);
+    s.onerror = () => toast('No se pudo crear el Excel (¿sin internet?)', 'red', 4000);
     document.head.appendChild(s);
   } else {
-    doExport(name, rows, terminal);
+    doExport(name, rows, datos);
   }
 }
 
-function doExport(name, rows, terminal = '') {
-  const wb   = XLSX.utils.book_new();
-  const ws   = XLSX.utils.aoa_to_sheet(rows);
-  XLSX.utils.book_append_sheet(wb, ws, name);
-  const now     = new Date();
-  const date    = `${String(now.getDate()).padStart(2,'0')}-${String(now.getMonth()+1).padStart(2,'0')}-${now.getFullYear()}`;
-  const user    = (localStorage.getItem('ic_user') || 'export').replace(/\s+/g, '_');
-  const familia = detectFamilia(rows).replace(/\s+/g, '_');
-  const term    = terminal ? `_${terminal}` : '';
-  const fam     = familia  ? `_${familia}`  : '';
-  XLSX.writeFile(wb, `${name}${term}${fam}_${user}_${date}.xlsx`);
+function doExport(name, rows, datos) {
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rows), name);
+  const fichero = nombreFichero(name, datos, detectFamilia(rows));
+  XLSX.writeFile(wb, fichero);
+  toast(`Exportado: ${fichero}`, 'green', 3400);
 }
 
 function confirmInline(areaId, onConfirm) {

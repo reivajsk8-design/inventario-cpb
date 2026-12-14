@@ -1,4 +1,6 @@
 // js/conteos.js
+import { pedirDatosExport } from './export-datos.js';
+import { nombreFichero, resumenConteos } from './export-core.js';
 import { getAllProducts, getFamilies }                       from './db.js';
 import { filterProducts, mountFilterBar }                    from './filters.js';
 import { openCountSheet, openSheet, closeSheet, toast, esc } from './ui.js';
@@ -483,7 +485,12 @@ function openStockPanel() {
     `);
 
     document.getElementById('btn-export-comp').addEventListener('click', () => {
-      exportComparativa(stock, counts);
+      const r = resumenConteos(counts);
+      pedirDatosExport({
+        titulo: '⬇ Exportar comparativa',
+        resumen: `${r.refs} artículos contados · ${r.uds} unidades`,
+        aviso: r.otroDia ? `${r.otroDia} de ${r.refs} se contaron otro día (desde el ${r.desde}). Comprueba que no sean de otra persona.` : '',
+      }, (d) => { localStorage.setItem('itr', d.terminal); exportComparativa(stock, counts, d); });
     });
 
     document.getElementById('btn-clear-stock').addEventListener('click', () => {
@@ -495,7 +502,7 @@ function openStockPanel() {
   }
 }
 
-function exportComparativa(stock, counts) {
+function exportComparativa(stock, counts, datos) {
   // Construye las filas ordenadas: diferencias primero (por magnitud), luego cuadrados, luego sin contar
   const rows = [];
 
@@ -535,10 +542,12 @@ function exportComparativa(stock, counts) {
       contado !== null ? diff : '',
       estado,
       counts[ref]?.notes || '',
+      datos.user,
+      datos.terminal,
     ];
   };
 
-  rows.push(['REF', 'Nombre', 'EAN', 'Familia', 'Stock sistema', 'Contado', 'Diferencia', 'Estado', 'Notas']);
+  rows.push(['REF', 'Nombre', 'EAN', 'Familia', 'Stock sistema', 'Contado', 'Diferencia', 'Estado', 'Notas', 'Usuario', 'Terminal']);
   diferencias.forEach(r => rows.push(toRow(r)));
   cuadrados.forEach(r   => rows.push(toRow(r)));
   sinContar.forEach(r   => rows.push(toRow(r)));
@@ -552,15 +561,7 @@ function exportComparativa(stock, counts) {
 
     XLSX.utils.book_append_sheet(wb, ws, 'Comparativa');
 
-    const user     = (localStorage.getItem('ic_user') || 'export').replace(/\s+/g, '_');
-    const terminal = localStorage.getItem('itc') || '';
-    const date     = new Date();
-    const dd       = String(date.getDate()).padStart(2, '0');
-    const mm       = String(date.getMonth() + 1).padStart(2, '0');
-    const yyyy     = date.getFullYear();
-    const parts    = ['comparativa_stock', terminal, user, `${dd}-${mm}-${yyyy}`].filter(Boolean);
-
-    XLSX.writeFile(wb, `${parts.join('_')}.xlsx`);
+    XLSX.writeFile(wb, nombreFichero('comparativa_stock', datos, ''));
     toast('Excel exportado', 'green');
   };
 

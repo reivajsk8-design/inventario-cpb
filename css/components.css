@@ -611,3 +611,17 @@
 /* ── Pedido único de Tenerife (18-11-2026): selector del proveedor del pedido ── */
 .ph-provbar{display:flex;align-items:center;gap:10px;padding:8px 10px 8px 12px;margin:0 0 8px;background:var(--surface2);border-radius:12px;font-size:0.72rem;font-weight:700;color:var(--text3);text-transform:uppercase;letter-spacing:.02em}
 .ph-provbar select{flex:1;min-width:0;padding:10px 8px;border-radius:10px;background:var(--surface);color:var(--text);font-weight:800;font-size:0.9rem;text-transform:none;letter-spacing:0;-webkit-appearance:menulist}
+
+/* ── Quién / terminal / qué es, antes de cada export (14-12-2026) ── */
+.xd-resumen{font-size:1rem;font-weight:800;color:var(--text);margin-bottom:8px}
+.xd-aviso{background:rgba(255,159,10,0.14);color:var(--amber);border-radius:12px;padding:10px 12px;font-size:0.78rem;font-weight:700;line-height:1.35;margin-bottom:4px}
+.xd-label{display:block;font-size:0.8rem;font-weight:700;color:var(--text2);margin:14px 0 6px}
+#xd-user{width:100%;background:var(--surface2);border-radius:12px;padding:13px 14px;color:var(--text);font-size:1rem;font-weight:600}
+.xd-fila{display:flex;gap:8px}
+.xd-users{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.xd-op{min-height:46px;padding:10px 12px;border-radius:12px;background:var(--surface2);color:var(--text2);font-size:0.88rem;font-weight:800}
+.xd-fila .xd-op{flex:1;padding:10px 4px}
+.xd-op.on{background:var(--accent);color:#fff}
+#xd-ok{margin-top:18px}
+.xd-quien{display:flex;align-items:center;gap:6px;font-size:0.85rem;font-weight:700;color:var(--text);margin-bottom:12px}
+.xd-quien button{margin-left:auto;color:var(--accent);font-size:0.78rem;font-weight:700;padding:8px 10px}
