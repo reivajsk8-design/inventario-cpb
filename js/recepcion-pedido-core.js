@@ -2,6 +2,8 @@
 // Jose, 18-12-2026: un albarán = un pedido = un proveedor. El pedido llega del historial de la PDA ('ioh') o del Excel que
 // exporta la pestaña Pedidos (lo manda la chica por correo y se abre en la PDA que cuenta). Lo pedido va en `esperado`.
 
+import { tieneCodigo, claveDe, problemaDe, tiendaPrecio } from './recepcion-core.js';
+
 const txt = (v) => (v == null ? '' : String(v)).trim();
 const norm = (s) => txt(s).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/\s+/g, ' ');
 const cant = (v) => { const n = Math.trunc(Number(String(v ?? '').replace(',', '.'))); return Number.isFinite(n) && n > 0 ? n : 0; };
@@ -75,4 +77,87 @@ export function pedidoDeHistorial(e) {
   }
   return { origen: 'historial', nombre: `${txt(e && e.proveedor)} · ${fecha}${e && e.hora ? ' ' + e.hora : ''}`, proveedor: txt(e && e.proveedor),
     user: txt(e && e.user), terminal: txt(e && e.terminal), fecha, lineas: [...porClave.values()] };
+}
+
+// ── Cargar / quitar el pedido en la recepción ────────────────────
+// Lo pedido va en `esperado` (bloqueado en la UI). buscarRef(ref) → producto de la base | null.
+export function quitaPedido(rec) {
+  const lineas = rec.lineas.filter((l) => !(l.delPedido && l.uds === 0)).map((l) => {
+    const n = { ...l };
+    if (l.delPedido || l.noPedido) n.esperado = '';
+    delete n.delPedido; delete n.noPedido;
+    return n;
+  });
+  return { ...rec, pedido: null, lineas };
+}
+
+export function cargaPedido(rec, pedido, buscarRef, tiendaPda) {
+  const r0 = rec.pedido ? quitaPedido(rec) : rec;
+  const t = tiendaPrecio(r0, tiendaPda);
+  const lineas = r0.lineas.map((l) => ({ ...l }));
+  const usadas = new Set();
+  const claves = new Set(lineas.map((l) => l.key));
+  for (const pl of pedido.lineas || []) {
+    const p = pl.ref ? buscarRef(pl.ref) : null;
+    const ean = txt(pl.ean) || txt(p && p.ean);
+    const i = lineas.findIndex((l, j) => !usadas.has(j) && ((ean && tieneCodigo(l, ean)) || (pl.ref && l.ref === pl.ref)));
+    if (i >= 0) {
+      const l = lineas[i];
+      lineas[i] = { ...l, ref: l.ref || pl.ref, nombre: l.nombre || (p && p.name) || pl.nombre, esperado: pl.qty, delPedido: true };
+      delete lineas[i].noPedido;
+      usadas.add(i);
+      continue;
+    }
+    let key = ean ? claveDe(ean) : 'p' + pl.ref;
+    for (let n = 2; claves.has(key); n++) key = `${ean ? claveDe(ean) : 'p' + pl.ref}_${n}`;
+    claves.add(key);
+    lineas.push({ key, ean, ref: pl.ref, nombre: (p && p.name) || pl.nombre, uds: 0, esperado: pl.qty, nota: '',
+      problema: p ? problemaDe(p, t) : 'sin_alta', delPedido: true, codigos: [] });
+    usadas.add(lineas.length - 1);
+  }
+  lineas.forEach((l, j) => { if (!usadas.has(j)) { l.esperado = 0; l.noPedido = true; } });
+  const meta = { origen: pedido.origen, nombre: pedido.nombre, proveedor: pedido.proveedor, user: pedido.user, terminal: pedido.terminal,
+    fecha: pedido.fecha, lineas: (pedido.lineas || []).length, uds: (pedido.lineas || []).reduce((a, l) => a + l.qty, 0) };
+  return { ...r0, proveedor: txt(r0.proveedor) || txt(pedido.proveedor), pedido: meta, lineas };
+}
+
+// ── Casar lo leído ───────────────────────────────────────────────
+// productos = TODOS los de la base que casan con el código leído (un EAN puede estar en Barcelona y en Tenerife)
+export function lineaPorProductos(rec, productos) {
+  for (const p of productos || []) {
+    const l = rec.lineas.find((x) => x.delPedido && x.ref && x.ref === p.ref);
+    if (l) return l.key;
+  }
+  return null;
+}
+
+// Asocia un código a una línea (genéricos: imanes, chanclas…). Sin EAN, pasa a ser su EAN; si no, se añade a `codigos`.
+export function asociaCodigo(rec, key, ean) {
+  const e = txt(ean);
+  return { ...rec, lineas: rec.lineas.map((l) => {
+    if (l.key !== key || !e || tieneCodigo(l, e)) return l;
+    if (!l.ean) return { ...l, ean: e };
+    return { ...l, codigos: [...(l.codigos || []), e] };
+  }) };
+}
+
+export function sumaEnLinea(rec, key, n = 1) {
+  const k = cant(n) || 1;
+  let linea = null;
+  const lineas = rec.lineas.map((l) => (l.key === key ? (linea = { ...l, uds: l.uds + k }) : l));
+  return { rec: { ...rec, lineas }, linea };
+}
+
+// Para «Es de una línea del pedido…»: lo pedido que no ha llegado entero; primero lo que no tiene código de barras
+export function pendientesElegibles(rec) {
+  const sinCod = (l) => !l.ean && !(l.codigos && l.codigos.length);
+  return rec.lineas.filter((l) => l.delPedido && l.uds < l.esperado)
+    .sort((a, b) => (sinCod(b) - sinCod(a)) || String(a.nombre).localeCompare(String(b.nombre), 'es'));
+}
+
+export function progresoPedido(rec) {
+  if (!rec.pedido) return null;
+  const ls = rec.lineas.filter((l) => l.delPedido);
+  return { articulos: ls.length, llegados: ls.filter((l) => l.uds > 0).length, completos: ls.filter((l) => l.uds >= l.esperado).length,
+    uds: ls.reduce((a, l) => a + l.uds, 0), udsPedidas: ls.reduce((a, l) => a + l.esperado, 0) };
 }

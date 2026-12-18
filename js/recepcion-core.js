@@ -38,11 +38,16 @@ export function problemaDe(producto, tiendaPda) {
 }
 
 // Clave de línea: el EAN sin ceros delante; un código sin dígitos (Code128 de la cámara) va tal cual para no juntarse con otro
-const claveDe = (ean) => { const n = normEan(ean); return n ? 'e' + n : 'c' + String(ean ?? '').trim(); };
+export const claveDe = (ean) => { const n = normEan(ean); return n ? 'e' + n : 'c' + String(ean ?? '').trim(); };
+
+// ¿Esta línea es la de ese código? Su EAN o uno de los códigos que se le han asociado (genéricos del pedido)
+export function tieneCodigo(l, ean) {
+  const k = claveDe(ean);
+  return !!((l.ean && claveDe(l.ean) === k) || (Array.isArray(l.codigos) && l.codigos.some((c) => claveDe(c) === k)));
+}
 
 export function lineaDe(rec, ean) {
-  const k = claveDe(ean);
-  return rec.lineas.find((l) => l.ean && claveDe(l.ean) === k) || null;
+  return rec.lineas.find((l) => tieneCodigo(l, ean)) || null;
 }
 
 // Precio que manda: el de la tienda elegida en la recepción (TF = Tenerife); sin elegir todavía, el de la PDA
@@ -59,7 +64,7 @@ const conProducto = (l, producto, tiendaPda) => (producto
 export function sumaLectura(rec, ean, producto, tiendaPda, n = 1) {
   const key = claveDe(ean);
   const k = entero(n) || 1;
-  const i = rec.lineas.findIndex((l) => l.ean && claveDe(l.ean) === key);
+  const i = rec.lineas.findIndex((l) => tieneCodigo(l, ean));
   let linea;
   if (i >= 0) {
     const l = rec.lineas[i];
@@ -67,6 +72,7 @@ export function sumaLectura(rec, ean, producto, tiendaPda, n = 1) {
     if (producto && (l.problema === 'sin_alta' || !l.ref)) linea = conProducto(linea, producto, tiendaPda);
   } else {
     linea = conProducto({ key, ean: String(ean).trim(), ref: '', nombre: '', uds: k, esperado: '', nota: '', problema: '' }, producto, tiendaPda);
+    if (rec.pedido) linea = { ...linea, esperado: 0, noPedido: true };   // con pedido cargado, lo que no casa con él NO está pedido
   }
   const lineas = i >= 0 ? rec.lineas.map((l, j) => (j === i ? linea : l)) : [...rec.lineas, linea];
   return { rec: { ...rec, lineas }, linea };

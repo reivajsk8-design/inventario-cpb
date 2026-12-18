@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { leePedidoFilas, pedidoDeHistorial } from '../js/recepcion-pedido-core.js';
+import { leePedidoFilas, pedidoDeHistorial, cargaPedido, quitaPedido, lineaPorProductos, asociaCodigo, sumaEnLinea, pendientesElegibles, progresoPedido } from '../js/recepcion-pedido-core.js';
+import { nuevaRecepcion, sumaLectura, lineaDe } from '../js/recepcion-core.js';
 
 const CAB_BCN = ['Usuario', 'Terminal', 'REF', 'Nombre', 'EAN', 'Ref. Proveedor', 'Familia', 'Cantidad pedida', 'Coste'];
 const CAB_TF = ['Usuario', 'Terminal', 'Código Proxium', 'Nombre', 'EAN', 'Proveedor del pedido', 'Código del proveedor', 'Familia (Barcelona)', 'Cantidad pedida', 'Coste'];
@@ -64,4 +65,105 @@ test('pedidoDeHistorial: la entrada del historial de la PDA en el mismo formato'
       { ref: 'GAV-002', name: 'Llavero', ean: '', proxium: 'G2', family: 'GAVI FASHION', qty: 6, cost: 0.4 }] });
   assert.deepEqual(p, { origen: 'historial', nombre: 'GAVI FASHION · 04/12/2026 10:00', proveedor: 'GAVI FASHION', user: 'Stanislava', terminal: 'E', fecha: '04/12/2026',
     lineas: [{ ref: 'GAV-001', ean: '8400000000011', nombre: 'Imán', qty: 24 }, { ref: 'GAV-002', ean: '', nombre: 'Llavero', qty: 6 }] });
+});
+
+const AHORA = new Date(2026, 11, 18, 10, 0);
+const base = () => ({ ...nuevaRecepcion(AHORA), tienda: 'TE', tipo: 'ENTRADA', doc: 'ALB-77', proveedor: '', user: 'Arseni' });
+const IMAN = { ref: 'GAV-001', name: 'IMAN SAGRADA FAMILIA', ean: '8400000000011', pvp: 3.5 };
+const LLAV = { ref: 'GAV-002', name: 'LLAVERO BARCA', ean: '8400000000028', pvp: 4 };
+const DB = [IMAN, LLAV];
+const buscarRef = (r) => DB.find((p) => p.ref === r) || null;
+const PED = { origen: 'excel', nombre: 'pedido_GAVI.xlsx', proveedor: 'GAVI FASHION', user: 'Stanislava', terminal: 'E', fecha: '04/12/2026',
+  lineas: [{ ref: 'GAV-001', ean: '8400000000011', nombre: 'Imán', qty: 24 }, { ref: 'GAV-002', ean: '', nombre: 'Llavero', qty: 12 }, { ref: 'GAV-NEW', ean: '', nombre: 'Espejo nuevo', qty: 5 }] };
+
+test('cargaPedido: cada línea pedida entra con su cantidad, 0 llegadas, datos de la base y el proveedor', () => {
+  const rec = cargaPedido(base(), PED, buscarRef, 'bcn');
+  assert.equal(rec.proveedor, 'GAVI FASHION');
+  assert.deepEqual(rec.pedido, { origen: 'excel', nombre: 'pedido_GAVI.xlsx', proveedor: 'GAVI FASHION', user: 'Stanislava', terminal: 'E', fecha: '04/12/2026', lineas: 3, uds: 41 });
+  assert.equal(rec.lineas.length, 3);
+  const [a, b, c] = rec.lineas;
+  assert.deepEqual([a.ref, a.ean, a.nombre, a.uds, a.esperado, a.delPedido, a.problema], ['GAV-001', '8400000000011', 'IMAN SAGRADA FAMILIA', 0, 24, true, '']);
+  assert.equal(b.ean, '8400000000028');   // el EAN de la base si el pedido no lo traía
+  assert.deepEqual([c.ref, c.ean, c.nombre, c.problema], ['GAV-NEW', '', 'Espejo nuevo', 'sin_alta']);
+  assert.equal(new Set(rec.lineas.map((l) => l.key)).size, 3);
+  assert.equal(cargaPedido({ ...base(), proveedor: 'GAVI' }, PED, buscarRef, 'bcn').proveedor, 'GAVI');
+});
+
+test('cargaPedido sobre lo ya contado: se reparte en sus líneas; lo demás queda NO PEDIDO', () => {
+  let { rec } = sumaLectura(base(), '8400000000011', IMAN, 'bcn', 6);
+  ({ rec } = sumaLectura(rec, '9999999999994', null, 'bcn', 2));
+  rec = cargaPedido(rec, PED, buscarRef, 'bcn');
+  assert.equal(rec.lineas.length, 4);
+  const iman = rec.lineas.find((l) => l.ref === 'GAV-001');
+  assert.deepEqual([iman.uds, iman.esperado, iman.delPedido], [6, 24, true]);
+  const raro = rec.lineas.find((l) => l.ean === '9999999999994');
+  assert.deepEqual([raro.noPedido, raro.esperado, raro.delPedido], [true, 0, undefined]);
+});
+
+test('con pedido, lo leído que no está en el pedido entra como NO PEDIDO; sin pedido, como siempre', () => {
+  const rec = cargaPedido(base(), PED, buscarRef, 'bcn');
+  const { linea } = sumaLectura(rec, '7000000000005', null, 'bcn', 3);
+  assert.deepEqual([linea.noPedido, linea.esperado, linea.uds], [true, 0, 3]);
+  const sin = sumaLectura(base(), '7000000000005', null, 'bcn', 3).linea;
+  assert.equal(sin.noPedido, undefined);
+  assert.equal(sin.esperado, '');
+});
+
+test('lineaPorProductos: casa por la ref de cualquiera de los productos que casan con el código', () => {
+  const rec = cargaPedido(base(), PED, buscarRef, 'bcn');
+  const otro = { ref: 'TF-X', name: 'otro', ean: '8400000000028' };
+  assert.equal(lineaPorProductos(rec, [otro, LLAV]), rec.lineas[1].key);
+  assert.equal(lineaPorProductos(rec, [otro]), null);
+  assert.equal(lineaPorProductos(rec, []), null);
+});
+
+test('asociaCodigo: un genérico junta varios códigos y la 2ª lectura casa sola', () => {
+  let rec = cargaPedido(base(), PED, buscarRef, 'bcn');
+  const k = rec.lineas[2].key;   // Espejo nuevo, sin EAN
+  rec = asociaCodigo(rec, k, '5000000000017');
+  rec = asociaCodigo(rec, k, '5000000000024');
+  rec = asociaCodigo(rec, k, '0005000000000024');   // el mismo con ceros: no se repite
+  const l = rec.lineas[2];
+  assert.equal(l.ean, '5000000000017');
+  assert.deepEqual(l.codigos, ['5000000000024']);
+  assert.equal(lineaDe(rec, '5000000000024').key, k);
+  ({ rec } = sumaLectura(rec, '5000000000024', null, 'bcn', 2));
+  assert.equal(rec.lineas[2].uds, 2);
+  assert.equal(rec.lineas.length, 3);
+  const r2 = sumaEnLinea(rec, k, 4);
+  assert.equal(r2.linea.uds, 6);
+  assert.equal(r2.rec.lineas[2].uds, 6);
+});
+
+test('pendientesElegibles: lo pedido que no ha llegado entero, primero lo que no tiene código', () => {
+  let rec = cargaPedido(base(), PED, buscarRef, 'bcn');
+  ({ rec } = sumaLectura(rec, '8400000000011', IMAN, 'bcn', 24));
+  assert.deepEqual(pendientesElegibles(rec).map((l) => l.ref), ['GAV-NEW', 'GAV-002']);
+});
+
+test('progresoPedido: artículos, llegados, completos y unidades', () => {
+  let rec = cargaPedido(base(), PED, buscarRef, 'bcn');
+  ({ rec } = sumaLectura(rec, '8400000000011', IMAN, 'bcn', 24));
+  ({ rec } = sumaLectura(rec, '8400000000028', LLAV, 'bcn', 3));
+  ({ rec } = sumaLectura(rec, '7000000000005', null, 'bcn', 1));
+  assert.deepEqual(progresoPedido(rec), { articulos: 3, llegados: 2, completos: 1, uds: 27, udsPedidas: 41 });
+  assert.equal(progresoPedido(base()), null);
+});
+
+test('quitaPedido: fuera lo pedido sin llegar; lo contado se queda sin pedido', () => {
+  let rec = cargaPedido(base(), PED, buscarRef, 'bcn');
+  ({ rec } = sumaLectura(rec, '8400000000011', IMAN, 'bcn', 5));
+  ({ rec } = sumaLectura(rec, '7000000000005', null, 'bcn', 1));
+  rec = quitaPedido(rec);
+  assert.equal(rec.pedido, null);
+  assert.equal(rec.lineas.length, 2);
+  for (const l of rec.lineas) { assert.equal(l.esperado, ''); assert.ok(!l.delPedido && !l.noPedido); }
+});
+
+test('cargar otro pedido sustituye al anterior', () => {
+  let rec = cargaPedido(base(), PED, buscarRef, 'bcn');
+  rec = cargaPedido(rec, { ...PED, nombre: 'otro', lineas: [{ ref: 'GAV-002', ean: '', nombre: 'Llavero', qty: 2 }] }, buscarRef, 'bcn');
+  assert.equal(rec.lineas.length, 1);
+  assert.equal(rec.pedido.nombre, 'otro');
+  assert.equal(rec.lineas[0].esperado, 2);
 });
