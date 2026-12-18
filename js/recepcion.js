@@ -7,6 +7,7 @@ import { startScanner } from './scanner.js';
 import { matchesEan } from './eans.js';
 import { cameraSupported, openCamera, closeCamera, resumeCamera, beepOk, beepError } from './camera-scanner.js';
 import { getTienda } from './tienda.js';
+import { openCropEditor } from './recorte.js';
 import { USERS_KEY, recuerdaUsuario, limpiaNombre, fechaCorta } from './export-core.js';
 import {
   LOGISTICA_EMAIL, TIPOS_MOV, TIENDAS_LOG, nuevaRecepcion, problemaDe, lineaDe, sumaLectura, fijaLinea, quitaLinea, lineaManual, queLePasa,
@@ -141,10 +142,11 @@ function pinta() {
       <div class="rc-botones">
         ${cameraSupported() ? '<button type="button" class="xd-op" id="rc-cam">📷 Cámara</button>' : ''}
         <button type="button" class="xd-op" id="rc-mano">＋ A mano</button>
+        <button type="button" class="xd-op" id="rc-alb">📄 Albarán</button>
         <button type="button" class="xd-op" id="rc-foto">📸 Foto${_fotos.length ? ` (${_fotos.length})` : ''}</button>
         <button type="button" class="xd-op" id="rc-obs">📝 Notas${r.observaciones ? ' ✓' : ''}</button>
       </div>
-      ${_fotos.length ? `<div class="rc-fotos">${_fotos.map((f, i) => `<button type="button" class="rc-foto" data-foto="${i}" style="background-image:url(${f.url})" aria-label="Quitar foto ${i + 1}"></button>`).join('')}</div>` : ''}
+      ${_fotos.length ? `<div class="rc-fotos">${_fotos.map((f, i) => `<button type="button" class="rc-foto" data-foto="${i}" style="background-image:url(${f.url})" aria-label="Foto ${i + 1}: ajustar o quitar">${f.albaran ? '<span class="rc-foto-tag">📄</span>' : ''}</button>`).join('')}</div>` : ''}
       <div class="rc-total">${r.lineas.length} artículos · ${uds} uds</div>
       ${lineas.length ? `<div class="rc-lista">${lineas.map(filaHTML).join('')}</div>`
         : '<div class="empty-state"><div class="icon">📦</div><p>Aún no has leído nada.<br>Pasa la pistola por el primer artículo.</p></div>'}
@@ -155,7 +157,8 @@ function pinta() {
 
   document.getElementById('rc-datos').onclick = hojaDatos;
   document.getElementById('rc-mano').onclick = () => hojaLinea(null);
-  document.getElementById('rc-foto').onclick = pideFoto;
+  document.getElementById('rc-foto').onclick = () => pideFoto(false);
+  document.getElementById('rc-alb').onclick = () => pideFoto(true);
   document.getElementById('rc-obs').onclick = hojaNotas;
   document.getElementById('rc-enviar').onclick = hojaEnviar;
   document.getElementById('rc-borrar').onclick = confirmaBorrar;
@@ -273,19 +276,35 @@ function hojaNotas() {
 }
 
 // ── Fotos (solo en memoria: se mandan en el correo, no se guardan en la PDA) ──
-function pideFoto() {
+// albaran = true: foto del papel → se abre el ajuste de esquinas (estilo CamScanner) ya detectadas; Cancelar deja la foto tal cual
+function pideFoto(albaran) {
   const inp = document.createElement('input');
   inp.type = 'file'; inp.accept = 'image/*'; inp.capture = 'environment';
   inp.onchange = async () => {
     const f = inp.files && inp.files[0]; if (!f) return;
     try {
-      const file = await reduce(f, `foto_${++_fotoN}.jpg`);
-      _fotos.push({ file, url: URL.createObjectURL(file) });
-      toast('📸 Foto añadida', 'green', 1200);
-    } catch (e) { toast('No se pudo leer la foto', 'red'); }
-    pinta();
+      const n = ++_fotoN;
+      const file = await reduce(f, `${albaran ? 'albaran' : 'foto'}_${n}.jpg`, albaran ? 2400 : 1600);
+      const foto = { file, url: URL.createObjectURL(file), albaran };
+      _fotos.push(foto);
+      pinta();
+      if (albaran) ajusta(foto); else toast('📸 Foto añadida', 'green', 1200);
+    } catch (e) { toast('No se pudo leer la foto', 'red'); pinta(); }
   };
   inp.click();
+}
+
+function ajusta(foto) {
+  openCropEditor(foto.url, async (dataUrl) => {
+    try {
+      const blob = await (await fetch(dataUrl)).blob();
+      const file = new File([blob], foto.file.name, { type: 'image/jpeg' });
+      URL.revokeObjectURL(foto.url);
+      Object.assign(foto, { file, url: URL.createObjectURL(file), ajustada: true });
+      toast('📄 Albarán ajustado', 'green', 1400);
+    } catch (e) { toast('No se pudo ajustar: queda la foto original', 'amber'); }
+    pinta();
+  }, { auto: foto.albaran && !foto.ajustada, onCancel: () => { if (foto.albaran && !foto.ajustada) toast('Foto guardada sin ajustar', 'amber', 1400); } });
 }
 
 function reduce(file, nombre, max = 1600) {
@@ -305,18 +324,22 @@ function reduce(file, nombre, max = 1600) {
 }
 
 function quitaFoto(i) {
-  openSheet(`<div class="ph-title">¿Quitar la foto ${i + 1}?</div>
-    <img src="${_fotos[i].url}" alt="" class="rc-foto-grande">
+  const foto = _fotos[i];
+  openSheet(`<div class="ph-title">Foto ${i + 1}${foto.albaran ? ' · albarán' : ''}</div>
+    <img src="${foto.url}" alt="" class="rc-foto-grande">
+    <button type="button" class="add-btn" id="rc-fa">✂️ Ajustar esquinas (estilo escáner)</button>
     <button type="button" class="ph-danger rc-ancho" id="rc-fq">Quitar</button>
     <button type="button" class="ph-secondary rc-ancho" id="rc-fn">Dejarla</button>`);
-  document.getElementById('rc-fq').onclick = () => { URL.revokeObjectURL(_fotos[i].url); _fotos.splice(i, 1); closeSheet(); pinta(); };
+  document.getElementById('rc-fa').onclick = () => { closeSheet(); ajusta(foto); };
+  document.getElementById('rc-fq').onclick = () => { URL.revokeObjectURL(foto.url); _fotos.splice(_fotos.indexOf(foto), 1); closeSheet(); pinta(); };
   document.getElementById('rc-fn').onclick = () => closeSheet();
 }
 
 // ── Enviar ───────────────────────────────────────────────────────
 function archivos() {
   const csv = new File(['﻿' + csvRecepcion(_rec)], nombreCsv(_rec), { type: 'text/csv' });
-  return [..._fotos.map((f) => f.file), ...(_rec.lineas.length ? [csv] : [])];
+  const orden = [..._fotos.filter((f) => f.albaran), ..._fotos.filter((f) => !f.albaran)];   // el albarán, el primero
+  return [...orden.map((f) => f.file), ...(_rec.lineas.length ? [csv] : [])];
 }
 
 function puedeCompartir(files) {

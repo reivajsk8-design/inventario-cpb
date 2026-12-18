@@ -1,6 +1,6 @@
 // sw.js — Service Worker para Inventario CPB
 // CACHE_NAME se incrementa automáticamente via git pre-commit hook
-const CACHE_NAME = 'cpb-v124';
+const CACHE_NAME = 'cpb-v125';
 
 const PRECACHE = [
   './',
@@ -43,6 +43,8 @@ const PRECACHE = [
   './js/albaranes.js',
   './js/recepcion-core.js',
   './js/recepcion.js',
+  './js/recorte.js',
+  './js/recorte-core.js',
   './js/tienda-core.js',
   './js/tienda.js',
   './js/terminales.js',

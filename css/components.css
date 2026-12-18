@@ -678,3 +678,5 @@
 .rc-alerta-mini{background:rgba(255,69,58,0.10);border:1px solid rgba(255,69,58,0.35);border-radius:12px;padding:8px 12px;margin-bottom:10px;text-align:left}
 .rc-alerta-mini .rc-alerta-tit{font-size:0.92rem}
 .rc-ya{font-size:0.78rem;color:var(--accent);margin-top:3px}
+.rc-foto{position:relative}
+.rc-foto-tag{position:absolute;right:2px;bottom:2px;font-size:0.8rem;background:rgba(0,0,0,0.6);border-radius:6px;padding:1px 3px}
