@@ -3,13 +3,13 @@
 // se escribe va en hojas (el lector se pausa con una hoja abierta).
 import { getAllProducts } from './db.js';
 import { toast, esc, setNavTitle, openSheet, closeSheet } from './ui.js';
-import { startScanner, resumeScanner } from './scanner.js';
+import { startScanner } from './scanner.js';
 import { matchesEan } from './eans.js';
 import { cameraSupported, openCamera, closeCamera, resumeCamera, beepOk, beepError } from './camera-scanner.js';
 import { getTienda } from './tienda.js';
 import { USERS_KEY, recuerdaUsuario, limpiaNombre, fechaCorta } from './export-core.js';
 import {
-  LOGISTICA_EMAIL, TIPOS_MOV, TIENDAS_LOG, nuevaRecepcion, sumaLectura, fijaLinea, quitaLinea, lineaManual, queLePasa,
+  LOGISTICA_EMAIL, TIPOS_MOV, TIENDAS_LOG, nuevaRecepcion, problemaDe, lineaDe, sumaLectura, fijaLinea, quitaLinea, lineaManual, queLePasa,
   hayIncidencia, faltaDatoRec, tiendaPrecio, recalculaProblemas, asunto, cuerpo, mailtoUrl, csvRecepcion, nombreCsv,
 } from './recepcion-core.js';
 
@@ -17,7 +17,7 @@ const KEY = 'irec';            // recepción a medias (sin fotos): sobrevive a c
 const KEY_HIST = 'irec_hist';  // últimas enviadas (solo el asunto y la fecha)
 const PROVEEDORES = ['BSB', 'CISA', 'V&B', 'AHEMBO', 'Alfran'];
 
-let _rec = null, _all = [], _fotos = [], _fotoN = 0, _onBack = null, _gen = 0, _avisadas = new Set(), _avisoAbierto = false;
+let _rec = null, _all = [], _fotos = [], _fotoN = 0, _onBack = null, _gen = 0;
 let _ultCam = { ean: '', t: 0 };
 const buscar = (ean) => _all.find((x) => matchesEan(x, ean)) || null;
 
@@ -32,7 +32,6 @@ export async function abrirRecepcion(onBack) {
   _all = await getAllProducts();
   if (gen !== _gen) return;
   _rec = carga(KEY, null) || nuevaRecepcion();
-  _avisadas = new Set(_rec.lineas.filter((l) => l.problema).map((l) => l.key));
   pinta();
   startScanner(alLeer);
   if (!_rec.tienda && !_rec.lineas.length) hojaDatos();
@@ -42,7 +41,6 @@ export function cerrarRecepcion() {
   _gen++;
   closeCamera();
   startScanner(null);
-  _avisoAbierto = false;
 }
 
 // Las fotos viven en memoria hasta que se envía o se borra la recepción (salir a otra pestaña no las pierde)
@@ -50,7 +48,9 @@ function olvidaFotos() { _fotos.forEach((f) => URL.revokeObjectURL(f.url)); _fot
 
 function salir() { cerrarRecepcion(); if (_onBack) _onBack(); }
 
-// ── Lectura ──────────────────────────────────────────────────────
+// ── Lectura: como en Conteos, cada código abre la ficha para poner cuántas han llegado ──
+const QUICK = [1, 6, 12, 24];   // perfumes de 1 en 1; licores en cajas de 6, 12 o 24 (Jose, 18-12-2026)
+
 function alLeer(ean, desdeCamara = false) {
   if (desdeCamara) {
     // la cámara vuelve a ver el mismo código en el siguiente fotograma: el mismo EAN en menos de 1,5 s no cuenta
@@ -58,38 +58,68 @@ function alLeer(ean, desdeCamara = false) {
     if (ean === _ultCam.ean && ahora - _ultCam.t < 1500) { setTimeout(resumeCamera, 400); return; }
     _ultCam = { ean, t: ahora };
   }
-  if (_avisoAbierto) closeSheet();   // con el aviso abierto se sigue contando: la lectura lo cierra
-  const { rec, linea } = sumaLectura(_rec, ean, buscar(ean), tiendaPrecio(_rec, getTienda()));
-  _rec = rec; guarda(); pinta();
-  const seguir = () => { if (desdeCamara) setTimeout(resumeCamera, 1200); };
-  if (!linea.problema) { beepOk(); toast(`+1 ${linea.nombre} (${linea.uds})`, 'green', 1200); seguir(); return; }
-  beepError();
-  if (_avisadas.has(linea.key)) { toast(`⚠ ${linea.problema === 'sin_alta' ? 'Código sin alta' : 'Sin precio'} · ${linea.uds} uds`, 'red'); seguir(); return; }
-  _avisadas.add(linea.key);
-  if (desdeCamara) closeCamera();
-  hojaAviso(linea);
+  const p = buscar(ean), tienda = tiendaPrecio(_rec, getTienda());
+  const problema = problemaDe(p, tienda);
+  if (problema) beepError(); else beepOk();
+  const seguir = () => { if (desdeCamara) setTimeout(resumeCamera, 600); };
+  hojaCantidad(ean, p, problema, (n) => {
+    const { rec, linea } = sumaLectura(_rec, ean, p, tienda, n);
+    _rec = rec; guarda(); pinta();
+    toast(problema ? `⚠ Apuntado como incidencia · ${linea.uds} uds` : `+${n} ${linea.nombre} (llevas ${linea.uds})`, problema ? 'red' : 'green', 1600);
+    seguir();
+  }, seguir);
 }
 
-function hojaAviso(l) {
-  const sinAlta = l.problema === 'sin_alta';
-  _avisoAbierto = true;
+function hojaCantidad(ean, p, problema, onOk, onCancel) {
+  const ya = lineaDe(_rec, ean);
+  let qty = QUICK[0], manual = false, hecho = false;
+  const sinAlta = problema === 'sin_alta';
   openSheet(`
-    <div class="rc-alerta">
-      <div class="rc-alerta-ico">⚠️</div>
-      <div class="rc-alerta-tit">${sinAlta ? 'Este código no está dado de alta' : 'Este artículo sale SIN PRECIO'}</div>
-      <div class="rc-alerta-ean">${esc(l.ean)}${l.nombre ? ' · ' + esc(l.nombre) : ''}</div>
-      <p>No lo pongas en la estantería: déjalo aparte con una nota. Ya queda apuntado como <b>INCIDENCIA</b> en el correo.</p>
-      <p>Haz una foto del código de barras${sinAlta ? ' y escribe el nombre que pone la caja' : ''}.</p>
+    ${problema ? `<div class="rc-alerta rc-alerta-mini">
+      <div class="rc-alerta-tit">⚠️ ${sinAlta ? 'Este código no está dado de alta' : 'Este artículo sale SIN PRECIO'}</div>
+      <p>No lo pongas en la estantería: déjalo aparte con una nota. Queda apuntado como <b>INCIDENCIA</b>.</p>
+      <p class="rc-sub">Después toca su línea para escribir el nombre de la caja y haz una 📸 foto del código.</p>
+    </div>` : ''}
+    <div class="qty-sheet-product">
+      <div class="prod-avatar">${esc(((p && p.family) || '?').slice(0, 2).toUpperCase())}</div>
+      <div>
+        <div class="qty-sheet-name">${esc(p ? p.name : (ya && ya.nombre) || 'Código sin alta')}</div>
+        ${p ? `<div class="qty-sheet-meta">${esc(p.ref)} · ${esc(p.family || '')}</div>` : ''}
+        <div class="qty-sheet-ean">EAN ${esc(ean)}</div>
+        ${ya ? `<div class="rc-ya">Ya contadas: <b>${ya.uds}</b>${ya.esperado !== '' ? ` · pone el albarán: <b>${ya.esperado}</b>` : ''}</div>` : ''}
+      </div>
     </div>
-    <button type="button" class="add-btn" id="rc-av-foto">📸 Foto del código de barras</button>
-    ${sinAlta ? '<button type="button" class="ph-secondary rc-ancho" id="rc-av-nom">✎ Escribir el nombre de la caja</button>' : ''}
-    <button type="button" class="ph-secondary rc-ancho" id="rc-av-ok">Seguir contando</button>
-  `, () => { _avisoAbierto = false; });
-  resumeScanner();   // el aviso no tiene casillas: la pistola sigue contando (y la siguiente lectura lo cierra)
-  document.getElementById('rc-av-foto').onclick = () => { closeSheet(); pideFoto(); };
-  document.getElementById('rc-av-ok').onclick = () => closeSheet();
-  const nom = document.getElementById('rc-av-nom');
-  if (nom) nom.onclick = () => { closeSheet(); hojaLinea(l.key); };
+    <div class="qty-label">¿Cuántas han llegado?</div>
+    <div class="qty-quick">${QUICK.map((q, i) => `<button class="qty-quick-btn${i === 0 ? ' active' : ''}" data-q="${q}">×${q}</button>`).join('')}</div>
+    <div class="numpad-display-row"><div class="numpad-display" id="np-display">${qty}</div><button class="numpad-del" id="np-del">⌫</button></div>
+    <div class="numpad">
+      ${[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => `<button class="np-btn" data-n="${n}">${n}</button>`).join('')}
+      <button class="np-btn zero" data-n="0">0</button>
+      <button class="np-btn confirm" id="np-ok">✓</button>
+    </div>
+    <button class="add-btn" id="np-add"></button>
+  `, () => { if (!hecho && onCancel) onCancel(); });
+  const pintaQ = () => {
+    document.getElementById('np-display').textContent = qty;
+    document.getElementById('np-add').textContent = `Han llegado ${qty}`;
+  };
+  document.querySelector('.qty-quick').onclick = (e) => {
+    const b = e.target.closest('[data-q]'); if (!b) return;
+    qty = +b.dataset.q; manual = false;
+    document.querySelectorAll('.qty-quick-btn').forEach((x) => x.classList.toggle('active', x === b));
+    pintaQ();
+  };
+  document.querySelector('.numpad').onclick = (e) => {
+    if (e.target.id === 'np-ok') { ok(); return; }
+    const n = e.target.dataset.n; if (n === undefined) return;
+    qty = Math.min(parseInt((manual ? String(qty) : '') + n) || 0, 9999); manual = true;
+    document.querySelectorAll('.qty-quick-btn').forEach((x) => x.classList.remove('active'));
+    pintaQ();
+  };
+  document.getElementById('np-del').onclick = () => { qty = parseInt(String(qty).slice(0, -1)) || 0; manual = true; pintaQ(); };
+  const ok = () => { if (qty <= 0) return; hecho = true; closeSheet(); onOk(qty); };
+  document.getElementById('np-add').onclick = ok;
+  pintaQ();
 }
 
 // ── Pantalla principal ───────────────────────────────────────────
@@ -107,7 +137,7 @@ function pinta() {
         <span class="rc-cab-asunto">${esc(r.tienda && r.tipo ? asunto(r) : 'Faltan los datos del albarán')}</span>
         <span class="rc-cab-quien">${esc(limpiaNombre(r.user) || 'Sin nombre')}${r.bultosPapel !== '' || r.bultosRecibidos !== '' ? ` · bultos ${esc(r.bultosPapel === '' ? '—' : r.bultosPapel)} / ${esc(r.bultosRecibidos === '' ? '—' : r.bultosRecibidos)}` : ''}</span>
       </button>
-      <div class="rc-pista">🔫 Pasa la pistola por el código de la <b>caja o la botella</b>, no por el del albarán.</div>
+      <div class="rc-pista">🔫 Pasa la pistola por el código de la <b>caja o la botella</b> (no el del albarán) y pon cuántas han llegado.</div>
       <div class="rc-botones">
         ${cameraSupported() ? '<button type="button" class="xd-op" id="rc-cam">📷 Cámara</button>' : ''}
         <button type="button" class="xd-op" id="rc-mano">＋ A mano</button>
@@ -352,7 +382,7 @@ function confirmaBorrar() {
   document.getElementById('rc-bsi').onclick = () => {
     localStorage.removeItem(KEY);
     olvidaFotos();
-    _rec = nuevaRecepcion(); _avisadas = new Set();
+    _rec = nuevaRecepcion();
     closeSheet(); pinta(); hojaDatos();
   };
   document.getElementById('rc-bno').onclick = () => closeSheet();

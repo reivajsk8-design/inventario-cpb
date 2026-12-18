@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   LOGISTICA_EMAIL, TIPOS_MOV, tiendaDeTerminal, nuevaRecepcion, problemaDe, sumaLectura, fijaLinea, quitaLinea,
-  lineaManual, queLePasa, hayIncidencia, tiendaPrecio, recalculaProblemas, faltaDatoRec, asunto, cuerpo, mailtoUrl, csvRecepcion, nombreCsv,
+  lineaManual, queLePasa, hayIncidencia, tiendaPrecio, recalculaProblemas, lineaDe, faltaDatoRec, asunto, cuerpo, mailtoUrl, csvRecepcion, nombreCsv,
 } from '../js/recepcion-core.js';
 
 const AHORA = new Date(2026, 11, 18, 10, 32);
@@ -235,4 +235,20 @@ test('recalculaProblemas: al cambiar a TF, lo que no tiene precio Tenerife pasa 
   assert.equal(tf.lineas[1].problema, '', 'sin código no se toca');
   assert.equal(recalculaProblemas(tf, buscar, 'bcn').lineas[0].problema, 'sin_precio');
   assert.equal(recalculaProblemas({ ...tf, tienda: 'TE' }, buscar, 'bcn').lineas[0].problema, '');
+});
+
+test('sumaLectura con cantidad: la ficha de cantidad suma N de golpe (y nunca 0 ni negativo)', () => {
+  let { rec, linea } = sumaLectura(base(), '3614273760164', PERF, 'bcn', 12);
+  assert.equal(linea.uds, 12);
+  ({ rec, linea } = sumaLectura(rec, '3614273760164', PERF, 'bcn', 6));
+  assert.equal(linea.uds, 18);
+  ({ rec, linea } = sumaLectura(rec, '3614273760164', PERF, 'bcn', 0));
+  assert.equal(linea.uds, 19, '0 o basura cuenta como 1');
+  assert.equal(sumaLectura(base(), '999', null, 'bcn', 3).linea.uds, 3);
+});
+
+test('lineaDe: encuentra la línea de un EAN (con o sin ceros) o null', () => {
+  const { rec } = sumaLectura(base(), '3614273760164', PERF, 'bcn', 4);
+  assert.equal(lineaDe(rec, '03614273760164').uds, 4);
+  assert.equal(lineaDe(rec, '999'), null);
 });

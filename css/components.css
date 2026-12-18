@@ -675,3 +675,6 @@
 .rc-env-ayuda{font-size:0.76rem;color:var(--text2);line-height:1.4;margin:8px 2px}
 .rc-sub{display:block;font-size:0.7rem;color:var(--text2);margin:0 2px 4px}
 .rc-cab{border-left:5px solid var(--surface2)}
+.rc-alerta-mini{background:rgba(255,69,58,0.10);border:1px solid rgba(255,69,58,0.35);border-radius:12px;padding:8px 12px;margin-bottom:10px;text-align:left}
+.rc-alerta-mini .rc-alerta-tit{font-size:0.92rem}
+.rc-ya{font-size:0.78rem;color:var(--accent);margin-top:3px}

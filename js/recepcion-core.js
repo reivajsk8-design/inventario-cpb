@@ -40,6 +40,11 @@ export function problemaDe(producto, tiendaPda) {
 // Clave de línea: el EAN sin ceros delante; un código sin dígitos (Code128 de la cámara) va tal cual para no juntarse con otro
 const claveDe = (ean) => { const n = normEan(ean); return n ? 'e' + n : 'c' + String(ean ?? '').trim(); };
 
+export function lineaDe(rec, ean) {
+  const k = claveDe(ean);
+  return rec.lineas.find((l) => l.ean && claveDe(l.ean) === k) || null;
+}
+
 // Precio que manda: el de la tienda elegida en la recepción (TF = Tenerife); sin elegir todavía, el de la PDA
 export function tiendaPrecio(rec, tiendaPda) {
   if (rec && rec.tienda) return rec.tienda === 'TF' ? 'tf' : 'bcn';
@@ -50,16 +55,18 @@ const conProducto = (l, producto, tiendaPda) => (producto
   ? { ...l, ref: l.ref || producto.ref || '', nombre: l.nombre || producto.name || '', problema: problemaDe(producto, tiendaPda) }
   : { ...l, problema: problemaDe(null, tiendaPda) });
 
-export function sumaLectura(rec, ean, producto, tiendaPda) {
+// n = cantidad que ha llegado (la ficha de cantidad); por defecto 1 lectura
+export function sumaLectura(rec, ean, producto, tiendaPda, n = 1) {
   const key = claveDe(ean);
+  const k = entero(n) || 1;
   const i = rec.lineas.findIndex((l) => l.ean && claveDe(l.ean) === key);
   let linea;
   if (i >= 0) {
     const l = rec.lineas[i];
-    linea = { ...l, uds: l.uds + 1 };
+    linea = { ...l, uds: l.uds + k };
     if (producto && (l.problema === 'sin_alta' || !l.ref)) linea = conProducto(linea, producto, tiendaPda);
   } else {
-    linea = conProducto({ key, ean: String(ean).trim(), ref: '', nombre: '', uds: 1, esperado: '', nota: '', problema: '' }, producto, tiendaPda);
+    linea = conProducto({ key, ean: String(ean).trim(), ref: '', nombre: '', uds: k, esperado: '', nota: '', problema: '' }, producto, tiendaPda);
   }
   const lineas = i >= 0 ? rec.lineas.map((l, j) => (j === i ? linea : l)) : [...rec.lineas, linea];
   return { rec: { ...rec, lineas }, linea };
