@@ -1,0 +1,78 @@
+// js/recepcion-pedido-core.js — lógica PURA de «comparar la Recepción con el pedido» (sin DOM; tests/recepcion-pedido-core.test.mjs).
+// Jose, 18-12-2026: un albarán = un pedido = un proveedor. El pedido llega del historial de la PDA ('ioh') o del Excel que
+// exporta la pestaña Pedidos (lo manda la chica por correo y se abre en la PDA que cuenta). Lo pedido va en `esperado`.
+
+const txt = (v) => (v == null ? '' : String(v)).trim();
+const norm = (s) => txt(s).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/\s+/g, ' ');
+const cant = (v) => { const n = Math.trunc(Number(String(v ?? '').replace(',', '.'))); return Number.isFinite(n) && n > 0 ? n : 0; };
+const p2 = (n) => String(n).padStart(2, '0');
+
+// Columnas por nombre (sin mayúsculas ni acentos): los dos Excels de pedidos-core (Barcelona y Tenerife)
+const COLS = {
+  ref: ['ref', 'codigo proxium'],
+  ean: ['ean'],
+  nombre: ['nombre'],
+  qty: ['cantidad pedida'],
+  prov: ['proveedor del pedido', 'familia'],
+  user: ['usuario'],
+  terminal: ['terminal'],
+};
+
+// pedido_GAVI_FASHION_TermE_Stanislava_04-10-2026.xlsx → proveedor «GAVI FASHION», fecha «04/10/2026»
+function delNombre(nombreArchivo) {
+  const base = txt(nombreArchivo).replace(/\.[^.]+$/, '');
+  const m = /^pedido_(.+?)(?:_Term[^_]*)?_[^_]+_(\d{2})-(\d{2})-(\d{4})$/i.exec(base);
+  if (!m) return { proveedor: '', fecha: '' };
+  return { proveedor: m[1].replace(/_/g, ' ').trim(), fecha: `${m[2]}/${m[3]}/${m[4]}` };
+}
+
+// filas = sheet_to_json(header:1). Devuelve {ok, pedido} o {ok:false, error}
+export function leePedidoFilas(filas, nombreArchivo = '') {
+  const rows = Array.isArray(filas) ? filas : [];
+  let cab = -1, idx = null;
+  for (let i = 0; i < Math.min(rows.length, 15) && cab < 0; i++) {
+    const celdas = (rows[i] || []).map(norm);
+    if (!celdas.includes('cantidad pedida')) continue;
+    cab = i;
+    idx = {};
+    for (const [k, nombres] of Object.entries(COLS)) {
+      for (const n of nombres) { const j = celdas.indexOf(n); if (j >= 0) { idx[k] = j; break; } }
+    }
+  }
+  if (cab < 0) return { ok: false, error: 'Este Excel no es un pedido: no tiene la columna «Cantidad pedida».' };
+  if (idx.ref == null && idx.ean == null) return { ok: false, error: 'Este Excel no tiene la columna de referencia ni la de EAN.' };
+  const col = (r, k) => (idx[k] == null ? '' : txt(r[idx[k]]));
+  const porClave = new Map();
+  let user = '', terminal = '', prov = '';
+  for (const r of rows.slice(cab + 1)) {
+    if (!Array.isArray(r)) continue;
+    const qty = cant(r[idx.qty]);
+    const ref = col(r, 'ref'), ean = col(r, 'ean').replace(/\.0+$/, '');
+    if (!qty || (!ref && !ean)) continue;
+    user = user || col(r, 'user'); terminal = terminal || col(r, 'terminal'); prov = prov || col(r, 'prov');
+    const clave = ref ? 'r' + ref : 'e' + ean;
+    const ya = porClave.get(clave);
+    if (ya) ya.qty += qty;
+    else porClave.set(clave, { ref, ean, nombre: col(r, 'nombre'), qty });
+  }
+  if (!porClave.size) return { ok: false, error: 'El pedido no tiene ningún artículo con cantidad.' };
+  const dn = delNombre(nombreArchivo);
+  return { ok: true, pedido: { origen: 'excel', nombre: txt(nombreArchivo), proveedor: prov || dn.proveedor, user, terminal, fecha: dn.fecha,
+    lineas: [...porClave.values()] } };
+}
+
+// Entrada del historial de Pedidos de esta PDA (pedidos-core nuevaEntradaHistorial) → mismo formato
+export function pedidoDeHistorial(e) {
+  const f = txt(e && e.fecha).split('-');
+  const fecha = f.length === 3 ? `${f[2]}/${f[1]}/${f[0]}` : txt(e && e.fecha);
+  const porClave = new Map();
+  for (const l of (e && e.lineas) || []) {
+    const qty = cant(l.qty), ref = txt(l.ref), ean = txt(l.ean);
+    if (!qty || (!ref && !ean)) continue;
+    const clave = ref ? 'r' + ref : 'e' + ean;
+    const ya = porClave.get(clave);
+    if (ya) ya.qty += qty; else porClave.set(clave, { ref, ean, nombre: txt(l.name), qty });
+  }
+  return { origen: 'historial', nombre: `${txt(e && e.proveedor)} · ${fecha}${e && e.hora ? ' ' + e.hora : ''}`, proveedor: txt(e && e.proveedor),
+    user: txt(e && e.user), terminal: txt(e && e.terminal), fecha, lineas: [...porClave.values()] };
+}
