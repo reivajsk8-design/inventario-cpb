@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import {
   LOGISTICA_EMAIL, TIPOS_MOV, tiendaDeTerminal, nuevaRecepcion, problemaDe, sumaLectura, fijaLinea, quitaLinea,
   lineaManual, queLePasa, hayIncidencia, tiendaPrecio, recalculaProblemas, lineaDe, faltaDatoRec, asunto, cuerpo, mailtoUrl, csvRecepcion, nombreCsv,
-  nombreFotoLinea,
+  nombreFotoLinea, estadoLinea,
 } from '../js/recepcion-core.js';
+import { cargaPedido } from '../js/recepcion-pedido-core.js';
 
 const AHORA = new Date(2026, 11, 18, 10, 32);
 const PERF = { ref: 'PPRA264', name: 'PRADA PARADOXE EDP 90', ean: '3614273760164', pvp: 141, pvp_tf: null };
@@ -172,8 +173,8 @@ test('csv y nombre de archivo para adjuntar', () => {
   rec = fijaLinea(rec, rec.lineas[0].key, { esperado: 2, nota: 'caja "rota"; ver foto' });
   const c = csvRecepcion(rec);
   const filas = c.split('\r\n');
-  assert.equal(filas[0], 'EAN;Código;Nombre;Pone el albarán;Ha llegado;Qué pasa;Foto');
-  assert.equal(filas[1], '3614273760164;PPRA264;PRADA PARADOXE EDP 90;2;1;"Falta 1; caja ""rota""; ver foto";');
+  assert.equal(filas[0], 'EAN;Código;Nombre;Pone el albarán;Ha llegado;Qué pasa;Estado;Foto');
+  assert.equal(filas[1], '3614273760164;PPRA264;PRADA PARADOXE EDP 90;2;1;"Falta 1; caja ""rota""; ver foto";FALTA;');
   assert.equal(nombreCsv(rec, AHORA), 'TE_ENTRADA_EXP-B-26205_18-12-2026.csv');
 });
 
@@ -280,4 +281,55 @@ test('cuerpo y csv: la foto de cada línea se nombra en INCIDENCIAS y en la colu
   assert.equal(filas[1].split(';').at(-1), 'nuevo_3614229999990.jpg nuevo_3614229999990_2.jpg');
   assert.equal(filas[2].split(';').at(-1), '');
   assert.doesNotMatch(cuerpo(rec, AHORA), /foto:/);
+});
+
+const PEDIDO = { origen: 'excel', nombre: 'pedido_GAVI.xlsx', proveedor: 'GAVI FASHION', user: 'Stanislava', terminal: 'E', fecha: '04/12/2026',
+  lineas: [{ ref: 'PPRA264', ean: '3614273760164', nombre: 'Prada', qty: 2 }, { ref: 'GAV-9', ean: '', nombre: 'Imanes casa X', qty: 10 }, { ref: 'GAV-8', ean: '', nombre: 'Chanclas', qty: 4 }] };
+const conPedido = () => {
+  let rec = cargaPedido(base({ proveedor: '' }), PEDIDO, (r) => (r === 'PPRA264' ? PERF : null), 'bcn');
+  ({ rec } = sumaLectura(rec, '3614273760164', PERF, 'bcn', 3));   // pedido 2, llegan 3 → SOBRA
+  rec = fijaLinea(rec, rec.lineas[1].key, { uds: 6 });              // imanes: pedido 10, llegan 6 → FALTA
+  ({ rec } = sumaLectura(rec, '7000000000005', null, 'bcn', 2));   // NO PEDIDO
+  return rec;                                                       // chanclas: no han llegado
+};
+
+test('queLePasa con pedido: NO PEDIDO para devolver; lo pedido sin llegar no es «sin alta»', () => {
+  const rec = conPedido();
+  const [prada, imanes, chanclas, raro] = rec.lineas;
+  assert.equal(queLePasa(prada), 'Sobra 1');
+  assert.equal(queLePasa(imanes), 'El código no está dado de alta en el sistema: dejado aparte, sin poner a la venta; Falta 4');
+  assert.equal(queLePasa(chanclas), 'No ha llegado');
+  assert.equal(queLePasa(raro), 'El código no está dado de alta en el sistema: dejado aparte, sin poner a la venta; NO PEDIDO: apartar para devolver (2)');
+});
+
+test('estadoLinea: una palabra por línea para la lista', () => {
+  const [prada, imanes, chanclas, raro] = conPedido().lineas;
+  assert.deepEqual([estadoLinea(prada), estadoLinea(imanes), estadoLinea(chanclas), estadoLinea(raro)], ['SOBRA', 'FALTA', 'NO HA LLEGADO', 'NO PEDIDO']);
+  let { rec } = sumaLectura(base(), '3614273760164', PERF, 'bcn');
+  assert.equal(estadoLinea(rec.lineas[0]), 'OK');
+  ({ rec } = sumaLectura(rec, '999', null, 'bcn'));
+  assert.equal(estadoLinea(rec.lineas[1]), 'SIN ALTA');
+  rec = fijaLinea(rec, rec.lineas[0].key, { nota: 'golpeada' });
+  assert.equal(estadoLinea(rec.lineas[0]), 'VER NOTA');
+});
+
+test('cuerpo con pedido: dice el pedido y separa FALTA, SOBRA y NO PEDIDO', () => {
+  const c = cuerpo(conPedido(), AHORA);
+  assert.match(c, /Proveedor \/ destino: GAVI FASHION\nPedido: pedido_GAVI\.xlsx · de Stanislava · 04\/12\/2026 · 3 artículos, 16 uds\n/);
+  assert.match(c, /Código o EAN \| Nombre del artículo \| Pedido \| Ha llegado \| Qué pasa/);
+  const falta = c.indexOf('FALTA (2)'), sobra = c.indexOf('SOBRA (1)'), nop = c.indexOf('NO PEDIDO (1)');
+  assert.ok(falta > 0 && sobra > falta && nop > sobra, c);
+  assert.match(c.slice(falta, sobra), /Imanes casa X \| 10 \| 6 \|/);
+  assert.match(c.slice(falta, sobra), /Chanclas \| 4 \| 0 \|/);
+  assert.match(c.slice(sobra, nop), /PRADA PARADOXE EDP 90 \| 2 \| 3 \|/);
+  assert.match(c.slice(nop), /7000000000005 \| \(sin nombre\) \| 0 \| 2 \|/);
+  assert.doesNotMatch(c, /OTRAS/);
+  const sin = cuerpo(base(), AHORA);
+  assert.doesNotMatch(sin, /Pedido:|FALTA \(/);
+});
+
+test('csv con pedido: columna «Pedido» y estado', () => {
+  const f = csvRecepcion(conPedido()).split('\r\n');
+  assert.equal(f[0], 'EAN;Código;Nombre;Pedido;Ha llegado;Qué pasa;Estado;Foto');
+  assert.deepEqual(f.slice(1).map((x) => x.split(';').at(-2)), ['SOBRA', 'FALTA', 'NO HA LLEGADO', 'NO PEDIDO']);
 });
