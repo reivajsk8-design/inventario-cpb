@@ -66,9 +66,6 @@ async function renderLista() {
   leftBtn.textContent = ''; leftBtn.onclick = null;
 
   const items = await getAll();
-  const conf  = items.filter(a => a.estado === 'conforme').length;
-  const inc   = items.filter(a => a.estado === 'incidencia').length;
-  const pend  = items.filter(a => a.estado === 'pendiente').length;
 
   const medias = hayRecepcionAMedias();
   const ultimas = ultimasEnviadas(3);
@@ -80,30 +77,12 @@ async function renderLista() {
         <span class="rc-entrada-sub">Cuenta con la pistola y la PDA escribe el correo con el asunto bien puesto</span></span>
       </button>
       ${ultimas.length ? `<div class="rc-ultimas">${ultimas.map(u => `<div>✉️ ${esc(u.asunto)}</div>`).join('')}</div>` : ''}
-      <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-bottom:16px">
-        <div style="background:rgba(48,209,88,0.1);border-radius:12px;padding:12px;text-align:center">
-          <div style="font-size:1.5rem;font-weight:800;color:var(--green)">${conf}</div>
-          <div style="font-size:0.58rem;color:var(--green);font-weight:700;letter-spacing:0.04em">CONFORMES</div>
-        </div>
-        <div style="background:rgba(255,69,58,0.1);border-radius:12px;padding:12px;text-align:center">
-          <div style="font-size:1.5rem;font-weight:800;color:var(--red)">${inc}</div>
-          <div style="font-size:0.58rem;color:var(--red);font-weight:700;letter-spacing:0.04em">INCIDENCIAS</div>
-        </div>
-        <div style="background:rgba(255,159,10,0.1);border-radius:12px;padding:12px;text-align:center">
-          <div style="font-size:1.5rem;font-weight:800;color:var(--amber)">${pend}</div>
-          <div style="font-size:0.58rem;color:var(--amber);font-weight:700;letter-spacing:0.04em">PENDIENTES</div>
-        </div>
-      </div>
-      ${items.length === 0
-        ? `<div class="empty-state"><div class="icon">🚚</div><p>Sin albaranes.<br>Pulsa + para crear uno.</p></div>`
-        : `<div class="prod-list">${items.map(albItemHTML).join('')}</div>`}
+      ${items.length ? `<details class="alb-antiguos">
+        <summary>Albaranes antiguos de esta PDA · ${items.length} (solo consulta)</summary>
+        <p class="rc-sub">Se guardaron antes de la Recepción y no llegaron a logística. Los nuevos se hacen con el botón de arriba.</p>
+        <div class="prod-list">${items.map(albItemHTML).join('')}</div>
+      </details>` : ''}
     </div>
-    <button id="fab-alb" style="
-      position:fixed;bottom:calc(72px + env(safe-area-inset-bottom));right:20px;
-      width:56px;height:56px;border-radius:50%;
-      background:var(--accent);color:#fff;font-size:1.8rem;font-weight:300;
-      box-shadow:0 4px 20px rgba(10,132,255,0.4);
-      display:flex;align-items:center;justify-content:center;z-index:20">+</button>
   `;
 
   document.querySelectorAll('[data-alb]').forEach(el => {
@@ -117,16 +96,10 @@ async function renderLista() {
   });
 
   document.getElementById('btn-recepcion').addEventListener('click', () => {
-    document.getElementById('fab-alb')?.remove();
     document.getElementById('main').innerHTML = '<div class="empty-state"><div class="icon">📦</div><p>Abriendo la recepción…</p></div>';
     abrirRecepcion(() => renderLista());
   });
 
-  document.getElementById('fab-alb').addEventListener('click', () => {
-    _photos = [];
-    _lineas = [];
-    renderForm(null);
-  });
 }
 
 function estadoBadge(estado) {
