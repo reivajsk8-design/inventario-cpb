@@ -1,7 +1,7 @@
 // js/recepcion.js — pantalla «📦 Recepción → correo a logística» (se abre desde Albaranes). Lógica en recepcion-core.js.
 // La pantalla de contar no tiene casillas de texto a propósito: la pistola escribe donde esté el foco, así que todo lo que
 // se escribe va en hojas (el lector se pausa con una hoja abierta).
-import { getAllProducts } from './db.js';
+import { getAllProducts, getMeta, setMeta } from './db.js';
 import { toast, esc, setNavTitle, openSheet, closeSheet } from './ui.js';
 import { startScanner } from './scanner.js';
 import { matchesEan } from './eans.js';
@@ -36,7 +36,17 @@ export async function abrirRecepcion(onBack) {
   _onBack = onBack;
   _all = await getAllProducts();
   if (gen !== _gen) return;
-  _rec = carga(KEY, null) || nuevaRecepcion();
+  const guardada = carga(KEY, null);
+  _rec = guardada || nuevaRecepcion();
+  if (!_fotos.length) {
+    // las fotos se guardan en la PDA hasta enviar: si se cerró la app, vuelven con la recepción
+    const recuperadas = guardada ? await recuperaFotos() : (borraFotosGuardadas(), []);
+    if (gen !== _gen) return;
+    if (recuperadas.length && !_fotos.length) {
+      _fotos = recuperadas;
+      toast(`📸 ${recuperadas.length} foto(s) recuperada(s)`, 'green', 1800);
+    }
+  }
   pinta();
   startScanner(alLeer);
   if (!_rec.tienda && !_rec.lineas.length) hojaDatos();
@@ -48,8 +58,32 @@ export function cerrarRecepcion() {
   startScanner(null);
 }
 
-// Las fotos viven en memoria hasta que se envía o se borra la recepción (salir a otra pestaña no las pierde)
-function olvidaFotos() { _fotos.forEach((f) => URL.revokeObjectURL(f.url)); _fotos = []; _fotoN = 0; }
+// Las fotos viven en memoria y además se guardan en la PDA (IndexedDB, meta «irec-fotos») hasta que se envía o se borra la recepción:
+// si se cierra la app o se apaga la PDA a medias, vuelven al abrir la recepción.
+const KEY_FOTOS = 'irec-fotos';
+let _colaFotos = Promise.resolve();
+function guardaFotos() {
+  const datos = _fotos.map((f) => ({ nombre: f.file.name, blob: f.file, albaran: !!f.albaran, linea: f.linea || null, ajustada: !!f.ajustada }));
+  _colaFotos = _colaFotos.then(() => setMeta(KEY_FOTOS, datos)).catch(() => {
+    toast('⚠ No se pudieron guardar las fotos en la PDA: no cierres la app hasta enviar', 'amber', 4000);
+  });
+  return _colaFotos;
+}
+function borraFotosGuardadas() { _colaFotos = _colaFotos.then(() => setMeta(KEY_FOTOS, null)).catch(() => {}); return _colaFotos; }
+async function recuperaFotos() {
+  let datos = null;
+  try { await _colaFotos; datos = await getMeta(KEY_FOTOS); } catch (e) { return []; }
+  if (!Array.isArray(datos)) return [];
+  const fotos = [];
+  for (const d of datos) {
+    if (!d || !d.blob) continue;
+    const file = new File([d.blob], d.nombre || 'foto.jpg', { type: 'image/jpeg' });
+    fotos.push({ file, url: URL.createObjectURL(file), albaran: !!d.albaran, linea: d.linea || null, ajustada: !!d.ajustada });
+  }
+  _fotoN = fotos.reduce((m, f) => Math.max(m, +((/^(?:albaran|foto)_(\d+)\.jpg$/.exec(f.file.name) || [])[1] || 0)), 0);
+  return fotos;
+}
+function olvidaFotos() { _fotos.forEach((f) => URL.revokeObjectURL(f.url)); _fotos = []; _fotoN = 0; borraFotosGuardadas(); }
 
 function salir() { cerrarRecepcion(); if (_onBack) _onBack(); }
 
@@ -389,6 +423,7 @@ function hojaLinea(key) {
   const q = $('rc-lquita');
   if (q) q.onclick = () => {
     fotosDeLinea(key).forEach((f) => { URL.revokeObjectURL(f.url); _fotos.splice(_fotos.indexOf(f), 1); });
+    guardaFotos();
     _rec = quitaLinea(_rec, key); guarda(); closeSheet(); pinta();
   };
 }
@@ -430,7 +465,10 @@ function hojaPedido() {
   const usa = (pedido) => {
     if (!pedido.lineas.length) { toast('Ese pedido no tiene ningún artículo con cantidad', 'red', 3500); return; }
     _rec = cargaPedido(_rec, pedido, (ref) => _all.find((x) => x.ref === ref) || null, getTienda(), (ean) => _all.filter((x) => matchesEan(x, ean)));
-    for (const l of _rec.lineas) if (l.fusion) _fotos.forEach((f) => { if (l.fusion.includes(f.linea)) f.linea = l.key; });
+    if (_rec.lineas.some((l) => l.fusion)) {
+      for (const l of _rec.lineas) if (l.fusion) _fotos.forEach((f) => { if (l.fusion.includes(f.linea)) f.linea = l.key; });
+      guardaFotos();
+    }
     _rec = { ..._rec, lineas: _rec.lineas.map((l) => { if (!l.fusion) return l; const n = { ...l }; delete n.fusion; return n; }) };
     guarda(); closeSheet(); pinta();
     toast(`🛒 Pedido cargado · ${pedido.lineas.length} artículos`, 'green');
@@ -482,7 +520,7 @@ function hojaNotas() {
   document.getElementById('rc-obs-ok').onclick = () => { _rec = { ..._rec, observaciones: t.value.trim() }; guarda(); closeSheet(); pinta(); };
 }
 
-// ── Fotos (solo en memoria: se mandan en el correo, no se guardan en la PDA) ──
+// ── Fotos (se mandan en el correo; guardadas en la PDA hasta enviar o borrar la recepción) ──
 // albaran: foto del papel → se abre el ajuste de esquinas (estilo CamScanner) ya detectadas; Cancelar deja la foto tal cual.
 // linea: foto del artículo nuevo de esa línea (más pequeña, para que quepan muchas en un correo). despues(): al acabar o cancelar.
 const MAX_FOTO = { albaran: 2400, linea: 1024, otra: 1600 };
@@ -503,6 +541,7 @@ function pideFoto({ albaran = false, linea = null } = {}, despues = null) {
       const file = await reduce(f, nombre, MAX_FOTO[albaran ? 'albaran' : linea ? 'linea' : 'otra']);
       const foto = { file, url: URL.createObjectURL(file), albaran, linea };
       _fotos.push(foto);
+      guardaFotos();
       pinta();
       if (albaran) ajusta(foto); else toast(linea ? `📸 Foto guardada: ${nombre}` : '📸 Foto añadida', 'green', 1400);
     } catch (e) { toast('No se pudo leer la foto', 'red'); pinta(); }
@@ -518,6 +557,7 @@ function ajusta(foto) {
       const file = new File([blob], foto.file.name, { type: 'image/jpeg' });
       URL.revokeObjectURL(foto.url);
       Object.assign(foto, { file, url: URL.createObjectURL(file), ajustada: true });
+      guardaFotos();
       toast('📄 Albarán ajustado', 'green', 1400);
     } catch (e) { toast('No se pudo ajustar: queda la foto original', 'amber'); }
     pinta();
@@ -548,7 +588,7 @@ function quitaFoto(i) {
     <button type="button" class="ph-danger rc-ancho" id="rc-fq">Quitar</button>
     <button type="button" class="ph-secondary rc-ancho" id="rc-fn">Dejarla</button>`);
   document.getElementById('rc-fa').onclick = () => { closeSheet(); ajusta(foto); };
-  document.getElementById('rc-fq').onclick = () => { URL.revokeObjectURL(foto.url); _fotos.splice(_fotos.indexOf(foto), 1); closeSheet(); pinta(); };
+  document.getElementById('rc-fq').onclick = () => { URL.revokeObjectURL(foto.url); _fotos.splice(_fotos.indexOf(foto), 1); guardaFotos(); closeSheet(); pinta(); };
   document.getElementById('rc-fn').onclick = () => closeSheet();
 }
 
