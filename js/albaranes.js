@@ -47,6 +47,7 @@ async function savePhoto(id, data) {
 
 // ── Mount / Unmount ───────────────────────────────────────────────
 export async function mount() {
+  cerrarRecepcion();   // «Actualizar base de datos» vuelve a montar sin desmontar: suelta la pistola de Recepción
   await renderLista();
 }
 
@@ -116,6 +117,7 @@ async function renderLista() {
 
   document.getElementById('btn-recepcion').addEventListener('click', () => {
     document.getElementById('fab-alb')?.remove();
+    document.getElementById('main').innerHTML = '<div class="empty-state"><div class="icon">📦</div><p>Abriendo la recepción…</p></div>';
     abrirRecepcion(() => renderLista());
   });
 

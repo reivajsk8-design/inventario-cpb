@@ -37,20 +37,43 @@ export function problemaDe(producto, tiendaPda) {
   return precioMostrado(producto, tiendaPda).falta ? 'sin_precio' : '';
 }
 
+// Clave de línea: el EAN sin ceros delante; un código sin dígitos (Code128 de la cámara) va tal cual para no juntarse con otro
+const claveDe = (ean) => { const n = normEan(ean); return n ? 'e' + n : 'c' + String(ean ?? '').trim(); };
+
+// Precio que manda: el de la tienda elegida en la recepción (TF = Tenerife); sin elegir todavía, el de la PDA
+export function tiendaPrecio(rec, tiendaPda) {
+  if (rec && rec.tienda) return rec.tienda === 'TF' ? 'tf' : 'bcn';
+  return tiendaPda === 'tf' ? 'tf' : 'bcn';
+}
+
+const conProducto = (l, producto, tiendaPda) => (producto
+  ? { ...l, ref: l.ref || producto.ref || '', nombre: l.nombre || producto.name || '', problema: problemaDe(producto, tiendaPda) }
+  : { ...l, problema: problemaDe(null, tiendaPda) });
+
 export function sumaLectura(rec, ean, producto, tiendaPda) {
-  const key = 'e' + normEan(ean);
-  const i = rec.lineas.findIndex((l) => l.key === key);
+  const key = claveDe(ean);
+  const i = rec.lineas.findIndex((l) => l.ean && claveDe(l.ean) === key);
   let linea;
   if (i >= 0) {
     const l = rec.lineas[i];
     linea = { ...l, uds: l.uds + 1 };
-    if (producto && l.problema === 'sin_alta') Object.assign(linea, { ref: producto.ref || '', nombre: producto.name || l.nombre, problema: problemaDe(producto, tiendaPda) });
+    if (producto && (l.problema === 'sin_alta' || !l.ref)) linea = conProducto(linea, producto, tiendaPda);
   } else {
-    linea = { key, ean: String(ean).trim(), ref: producto ? producto.ref || '' : '', nombre: producto ? producto.name || '' : '',
-      uds: 1, esperado: '', nota: '', problema: problemaDe(producto, tiendaPda) };
+    linea = conProducto({ key, ean: String(ean).trim(), ref: '', nombre: '', uds: 1, esperado: '', nota: '', problema: '' }, producto, tiendaPda);
   }
   const lineas = i >= 0 ? rec.lineas.map((l, j) => (j === i ? linea : l)) : [...rec.lineas, linea];
   return { rec: { ...rec, lineas }, linea };
+}
+
+// Vuelve a mirar el precio de cada línea con código (p. ej. al cambiar la tienda a TF). buscar(ean) → producto | null
+export function recalculaProblemas(rec, buscar, tiendaPda) {
+  const t = tiendaPrecio(rec, tiendaPda);
+  return { ...rec, lineas: rec.lineas.map((l) => {
+    if (!l.ean) return l;
+    const p = buscar(l.ean);
+    if (!p && l.problema === '' && !l.ref) return l;   // escrito a mano sin estar en la base: no se inventa nada
+    return conProducto(l, p, t);
+  }) };
 }
 
 export function fijaLinea(rec, key, cambios) {
@@ -67,11 +90,24 @@ export function fijaLinea(rec, key, cambios) {
 
 export function quitaLinea(rec, key) { return { ...rec, lineas: rec.lineas.filter((l) => l.key !== key) }; }
 
-// Artículo escrito a mano: lo que pone el albarán y no ha llegado, o algo sin código de barras
-export function lineaManual(rec, { ean = '', ref = '', nombre = '', esperado = '', uds = 0, nota = '' } = {}) {
+// Artículo escrito a mano: lo que pone el albarán y no ha llegado, o algo sin código de barras.
+// Si el EAN ya está en la lista, completa esa línea (lo del papel y lo leído son la misma línea).
+export function lineaManual(rec, { ean = '', ref = '', nombre = '', esperado = '', uds = 0, nota = '' } = {}, producto, tiendaPda) {
+  const e = String(ean).trim();
+  const i = e ? rec.lineas.findIndex((l) => l.ean && claveDe(l.ean) === claveDe(e)) : -1;
+  if (i >= 0) {
+    const l = rec.lineas[i];
+    const n = { ...l, uds: l.uds + entero(uds) };
+    if (esperado !== '' && esperado != null) n.esperado = esperadoDe(esperado);
+    if (!l.nombre && limpiaNombre(nombre)) n.nombre = limpiaNombre(nombre);
+    const nt = String(nota).trim();
+    if (nt) n.nota = l.nota ? `${l.nota}; ${nt}` : nt;
+    return { ...rec, lineas: rec.lineas.map((x, j) => (j === i ? n : x)) };
+  }
   const seq = (rec.seq || 0) + 1;
-  const linea = { key: 'm' + seq, ean: String(ean).trim(), ref, nombre: limpiaNombre(nombre), uds: entero(uds),
+  let linea = { key: e ? claveDe(e) : 'm' + seq, ean: e, ref, nombre: limpiaNombre(nombre), uds: entero(uds),
     esperado: esperadoDe(esperado), nota: String(nota).trim(), problema: '' };
+  if (e && producto !== undefined) linea = conProducto(linea, producto, tiendaPda);
   return { ...rec, seq, lineas: [...rec.lineas, linea] };
 }
 

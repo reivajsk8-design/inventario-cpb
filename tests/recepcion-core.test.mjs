@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   LOGISTICA_EMAIL, TIPOS_MOV, tiendaDeTerminal, nuevaRecepcion, problemaDe, sumaLectura, fijaLinea, quitaLinea,
-  lineaManual, queLePasa, hayIncidencia, faltaDatoRec, asunto, cuerpo, mailtoUrl, csvRecepcion, nombreCsv,
+  lineaManual, queLePasa, hayIncidencia, tiendaPrecio, recalculaProblemas, faltaDatoRec, asunto, cuerpo, mailtoUrl, csvRecepcion, nombreCsv,
 } from '../js/recepcion-core.js';
 
 const AHORA = new Date(2026, 11, 18, 10, 32);
@@ -183,4 +183,56 @@ test('cuerpo: LO CONTADO solo lleva lo que ha llegado (lo que no, va en incidenc
   assert.match(t, /LO CONTADO \(1 artículos, 1 uds\)/);
   assert.match(t, /8411061139622 \| Good Girl Minis \| 3 \| 0 \| No ha llegado/);
   assert.doesNotMatch(t, /8411061139622 \| Good Girl Minis \| 0$/m);
+});
+
+test('a mano + pistola del mismo EAN = UNA línea (lo del papel y lo que llega se juntan)', () => {
+  let rec = lineaManual(base(), { ean: '3614273760164', nombre: 'Prada Paradoxe 90', esperado: 2, uds: 0 });
+  rec = sumaLectura(rec, '3614273760164', PERF, 'bcn').rec;
+  rec = sumaLectura(rec, '03614273760164', PERF, 'bcn').rec;
+  assert.equal(rec.lineas.length, 1);
+  assert.equal(rec.lineas[0].uds, 2);
+  assert.equal(rec.lineas[0].esperado, 2);
+  assert.equal(rec.lineas[0].ref, 'PPRA264');
+  assert.equal(hayIncidencia(rec), false);
+});
+
+test('escribir a mano un EAN ya leído completa esa línea, no la duplica', () => {
+  let rec = sumaLectura(base(), '3614273760164', PERF, 'bcn').rec;
+  rec = lineaManual(rec, { ean: '3614273760164', esperado: 3, uds: 0, nota: 'caja abierta' }, PERF, 'bcn');
+  assert.equal(rec.lineas.length, 1);
+  assert.equal(rec.lineas[0].uds, 1);
+  assert.equal(rec.lineas[0].esperado, 3);
+  assert.equal(queLePasa(rec.lineas[0]), 'Falta 2; caja abierta');
+});
+
+test('lineaManual con EAN desconocido o sin precio también lo marca', () => {
+  assert.equal(lineaManual(base(), { ean: '999', nombre: 'x', uds: 1 }, null, 'bcn').lineas[0].problema, 'sin_alta');
+  assert.equal(lineaManual(base(), { ean: '8411061134566', uds: 1 }, SINPVP, 'bcn').lineas[0].problema, 'sin_precio');
+  assert.equal(lineaManual(base(), { nombre: 'Cofre sin código', uds: 1 }).lineas[0].problema, '');
+});
+
+test('códigos sin dígitos (Code128 de la cámara) no se juntan entre sí', () => {
+  let rec = sumaLectura(base(), 'ABC-XYZ', null, 'bcn').rec;
+  rec = sumaLectura(rec, 'QWE-RTY', null, 'bcn').rec;
+  assert.equal(rec.lineas.length, 2);
+  assert.deepEqual(rec.lineas.map((l) => l.ean), ['ABC-XYZ', 'QWE-RTY']);
+});
+
+test('tiendaPrecio: manda la tienda elegida (TF = precio Tenerife); sin elegir, la de la PDA', () => {
+  assert.equal(tiendaPrecio({ tienda: 'TF' }, 'bcn'), 'tf');
+  assert.equal(tiendaPrecio({ tienda: 'TE' }, 'tf'), 'bcn');
+  assert.equal(tiendaPrecio({ tienda: '' }, 'tf'), 'tf');
+  assert.equal(tiendaPrecio({ tienda: '' }, null), 'bcn');
+});
+
+test('recalculaProblemas: al cambiar a TF, lo que no tiene precio Tenerife pasa a incidencia', () => {
+  let rec = sumaLectura(base(), '3614273760164', PERF, 'bcn').rec;
+  rec = lineaManual(rec, { nombre: 'Cofre sin código', uds: 1 });
+  assert.equal(hayIncidencia(rec), false);
+  const buscar = (ean) => (ean === '3614273760164' ? PERF : null);
+  const tf = recalculaProblemas({ ...rec, tienda: 'TF' }, buscar, 'bcn');
+  assert.equal(tf.lineas[0].problema, 'sin_precio');
+  assert.equal(tf.lineas[1].problema, '', 'sin código no se toca');
+  assert.equal(recalculaProblemas(tf, buscar, 'bcn').lineas[0].problema, 'sin_precio');
+  assert.equal(recalculaProblemas({ ...tf, tienda: 'TE' }, buscar, 'bcn').lineas[0].problema, '');
 });

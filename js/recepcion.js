@@ -3,21 +3,23 @@
 // se escribe va en hojas (el lector se pausa con una hoja abierta).
 import { getAllProducts } from './db.js';
 import { toast, esc, setNavTitle, openSheet, closeSheet } from './ui.js';
-import { startScanner } from './scanner.js';
+import { startScanner, resumeScanner } from './scanner.js';
 import { matchesEan } from './eans.js';
 import { cameraSupported, openCamera, closeCamera, resumeCamera, beepOk, beepError } from './camera-scanner.js';
 import { getTienda } from './tienda.js';
 import { USERS_KEY, recuerdaUsuario, limpiaNombre, fechaCorta } from './export-core.js';
 import {
   LOGISTICA_EMAIL, TIPOS_MOV, TIENDAS_LOG, nuevaRecepcion, sumaLectura, fijaLinea, quitaLinea, lineaManual, queLePasa,
-  hayIncidencia, faltaDatoRec, asunto, cuerpo, mailtoUrl, csvRecepcion, nombreCsv,
+  hayIncidencia, faltaDatoRec, tiendaPrecio, recalculaProblemas, asunto, cuerpo, mailtoUrl, csvRecepcion, nombreCsv,
 } from './recepcion-core.js';
 
 const KEY = 'irec';            // recepción a medias (sin fotos): sobrevive a cerrar la app
 const KEY_HIST = 'irec_hist';  // últimas enviadas (solo el asunto y la fecha)
 const PROVEEDORES = ['BSB', 'CISA', 'V&B', 'AHEMBO', 'Alfran'];
 
-let _rec = null, _all = [], _fotos = [], _onBack = null, _gen = 0, _avisadas = new Set();
+let _rec = null, _all = [], _fotos = [], _fotoN = 0, _onBack = null, _gen = 0, _avisadas = new Set(), _avisoAbierto = false;
+let _ultCam = { ean: '', t: 0 };
+const buscar = (ean) => _all.find((x) => matchesEan(x, ean)) || null;
 
 const carga = (k, def) => { try { return JSON.parse(localStorage.getItem(k)) ?? def; } catch (e) { return def; } };
 const guarda = () => localStorage.setItem(KEY, JSON.stringify(_rec));
@@ -40,18 +42,26 @@ export function cerrarRecepcion() {
   _gen++;
   closeCamera();
   startScanner(null);
-  _fotos.forEach((f) => URL.revokeObjectURL(f.url));
-  _fotos = [];
+  _avisoAbierto = false;
 }
+
+// Las fotos viven en memoria hasta que se envía o se borra la recepción (salir a otra pestaña no las pierde)
+function olvidaFotos() { _fotos.forEach((f) => URL.revokeObjectURL(f.url)); _fotos = []; _fotoN = 0; }
 
 function salir() { cerrarRecepcion(); if (_onBack) _onBack(); }
 
 // ── Lectura ──────────────────────────────────────────────────────
 function alLeer(ean, desdeCamara = false) {
-  const p = _all.find((x) => matchesEan(x, ean)) || null;
-  const { rec, linea } = sumaLectura(_rec, ean, p, getTienda() || 'bcn');
+  if (desdeCamara) {
+    // la cámara vuelve a ver el mismo código en el siguiente fotograma: el mismo EAN en menos de 1,5 s no cuenta
+    const ahora = Date.now();
+    if (ean === _ultCam.ean && ahora - _ultCam.t < 1500) { setTimeout(resumeCamera, 400); return; }
+    _ultCam = { ean, t: ahora };
+  }
+  if (_avisoAbierto) closeSheet();   // con el aviso abierto se sigue contando: la lectura lo cierra
+  const { rec, linea } = sumaLectura(_rec, ean, buscar(ean), tiendaPrecio(_rec, getTienda()));
   _rec = rec; guarda(); pinta();
-  const seguir = () => { if (desdeCamara) resumeCamera(); };
+  const seguir = () => { if (desdeCamara) setTimeout(resumeCamera, 1200); };
   if (!linea.problema) { beepOk(); toast(`+1 ${linea.nombre} (${linea.uds})`, 'green', 1200); seguir(); return; }
   beepError();
   if (_avisadas.has(linea.key)) { toast(`⚠ ${linea.problema === 'sin_alta' ? 'Código sin alta' : 'Sin precio'} · ${linea.uds} uds`, 'red'); seguir(); return; }
@@ -62,6 +72,7 @@ function alLeer(ean, desdeCamara = false) {
 
 function hojaAviso(l) {
   const sinAlta = l.problema === 'sin_alta';
+  _avisoAbierto = true;
   openSheet(`
     <div class="rc-alerta">
       <div class="rc-alerta-ico">⚠️</div>
@@ -73,7 +84,8 @@ function hojaAviso(l) {
     <button type="button" class="add-btn" id="rc-av-foto">📸 Foto del código de barras</button>
     ${sinAlta ? '<button type="button" class="ph-secondary rc-ancho" id="rc-av-nom">✎ Escribir el nombre de la caja</button>' : ''}
     <button type="button" class="ph-secondary rc-ancho" id="rc-av-ok">Seguir contando</button>
-  `);
+  `, () => { _avisoAbierto = false; });
+  resumeScanner();   // el aviso no tiene casillas: la pistola sigue contando (y la siguiente lectura lo cierra)
   document.getElementById('rc-av-foto').onclick = () => { closeSheet(); pideFoto(); };
   document.getElementById('rc-av-ok').onclick = () => closeSheet();
   const nom = document.getElementById('rc-av-nom');
@@ -176,6 +188,7 @@ function hojaDatos() {
     const num = (v) => (v === '' ? '' : Math.max(0, Math.trunc(+v) || 0));
     _rec = { ..._rec, tienda: d.tienda, tipo: d.tipo, doc: limpiaNombre($('rc-doc').value), proveedor: limpiaNombre($('rc-prov').value),
       user: limpiaNombre($('rc-user').value), bultosPapel: num($('rc-bp').value), bultosRecibidos: num($('rc-br').value) };
+    _rec = recalculaProblemas(_rec, buscar, getTienda());
     guarda(); closeSheet(); pinta();
   };
   marca();
@@ -211,7 +224,7 @@ function hojaLinea(key) {
     if (nueva) {
       datos.ean = $('rc-lean').value.trim();
       if (!datos.ean && !limpiaNombre(datos.nombre)) { toast('Escribe el código o el nombre', 'amber'); return; }
-      _rec = lineaManual(_rec, datos);
+      _rec = lineaManual(_rec, datos, datos.ean ? buscar(datos.ean) : undefined, tiendaPrecio(_rec, getTienda()));
     } else _rec = fijaLinea(_rec, key, datos);
     guarda(); closeSheet(); pinta();
   };
@@ -236,7 +249,7 @@ function pideFoto() {
   inp.onchange = async () => {
     const f = inp.files && inp.files[0]; if (!f) return;
     try {
-      const file = await reduce(f, `foto_${_fotos.length + 1}.jpg`);
+      const file = await reduce(f, `foto_${++_fotoN}.jpg`);
       _fotos.push({ file, url: URL.createObjectURL(file) });
       toast('📸 Foto añadida', 'green', 1200);
     } catch (e) { toast('No se pudo leer la foto', 'red'); }
@@ -291,9 +304,13 @@ function hojaEnviar() {
     <div class="rc-env-info">${_fotos.length} foto(s) · ${_rec.lineas.length} artículo(s)${_rec.lineas.length ? ' · lista en archivo adjunto' : ''}</div>
     ${share ? `<button type="button" class="add-btn" id="rc-share">📤 Enviar con fotos y lista</button>
       <div class="rc-env-ayuda">Elige <b>Gmail</b>. El asunto y el texto ya van puestos; en «Para» escribe <b>logistica</b> y toca la dirección (ya está copiada).</div>` : ''}
+    <button type="button" class="ph-secondary rc-ancho" id="rc-copia">📋 Copiar el asunto (por si Gmail no lo pone)</button>
     <button type="button" class="${share ? 'ph-secondary rc-ancho' : 'add-btn'}" id="rc-mail">✉️ Abrir el correo${share ? ' sin adjuntos' : ''}</button>
     ${!share && _fotos.length ? '<div class="rc-env-ayuda">Este móvil no deja adjuntar desde la app: añade las fotos en Gmail con el clip 📎.</div>' : ''}
   `);
+  document.getElementById('rc-copia').onclick = async () => {
+    try { await navigator.clipboard.writeText(asunto(_rec)); toast('Asunto copiado: pégalo en Gmail', 'green'); } catch (e) { toast('No se pudo copiar', 'red'); }
+  };
   const s = document.getElementById('rc-share');
   if (s) s.onclick = async () => {
     try { await navigator.clipboard?.writeText(LOGISTICA_EMAIL); } catch (e) {}
@@ -319,6 +336,7 @@ function hojaConfirmar() {
     localStorage.setItem(KEY_HIST, JSON.stringify(hist));
     localStorage.setItem(USERS_KEY, JSON.stringify(recuerdaUsuario(carga(USERS_KEY, []), _rec.user)));
     localStorage.removeItem(KEY);
+    olvidaFotos();
     toast('✅ ' + hist[0].asunto, 'green', 3000);
     closeSheet(); salir();
   };
@@ -333,7 +351,7 @@ function confirmaBorrar() {
     <button type="button" class="ph-secondary rc-ancho" id="rc-bno">No</button>`);
   document.getElementById('rc-bsi').onclick = () => {
     localStorage.removeItem(KEY);
-    _fotos.forEach((f) => URL.revokeObjectURL(f.url)); _fotos = [];
+    olvidaFotos();
     _rec = nuevaRecepcion(); _avisadas = new Set();
     closeSheet(); pinta(); hojaDatos();
   };
