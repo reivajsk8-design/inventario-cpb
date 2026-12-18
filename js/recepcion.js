@@ -11,7 +11,7 @@ import { openCropEditor } from './recorte.js';
 import { USERS_KEY, recuerdaUsuario, limpiaNombre, fechaCorta } from './export-core.js';
 import {
   LOGISTICA_EMAIL, TIPOS_MOV, TIENDAS_LOG, nuevaRecepcion, problemaDe, lineaDe, sumaLectura, fijaLinea, quitaLinea, lineaManual, queLePasa,
-  hayIncidencia, faltaDatoRec, tiendaPrecio, recalculaProblemas, asunto, cuerpo, mailtoUrl, csvRecepcion, nombreCsv,
+  hayIncidencia, faltaDatoRec, tiendaPrecio, recalculaProblemas, asunto, cuerpo, mailtoUrl, csvRecepcion, nombreCsv, nombreFotoLinea,
 } from './recepcion-core.js';
 
 const KEY = 'irec';            // recepción a medias (sin fotos): sobrevive a cerrar la app
@@ -63,23 +63,32 @@ function alLeer(ean, desdeCamara = false) {
   const problema = problemaDe(p, tienda);
   if (problema) beepError(); else beepOk();
   const seguir = () => { if (desdeCamara) setTimeout(resumeCamera, 600); };
-  hojaCantidad(ean, p, problema, (n) => {
+  hojaCantidad(ean, p, problema, (n, conFoto) => {
     const { rec, linea } = sumaLectura(_rec, ean, p, tienda, n);
     _rec = rec; guarda(); pinta();
     toast(problema ? `⚠ Apuntado como incidencia · ${linea.uds} uds` : `+${n} ${linea.nombre} (llevas ${linea.uds})`, problema ? 'red' : 'green', 1600);
-    seguir();
+    if (conFoto) pideFoto({ linea: linea.key }, seguir); else seguir();
   }, seguir);
+}
+
+// Fotos ligadas a una línea (artículo nuevo): se nombran con su código para que en la oficina se sepa qué es cada una
+const fotosDeLinea = (key) => _fotos.filter((f) => f.linea === key);
+function fotosLinea() {
+  const m = {};
+  for (const f of _fotos) if (f.linea) (m[f.linea] = m[f.linea] || []).push(f.file.name);
+  return m;
 }
 
 function hojaCantidad(ean, p, problema, onOk, onCancel) {
   const ya = lineaDe(_rec, ean);
   let qty = QUICK[0], manual = false, hecho = false;
   const sinAlta = problema === 'sin_alta';
+  const conFoto = sinAlta && !(ya && fotosDeLinea(ya.key).length);   // artículo nuevo sin foto todavía: cantidad + foto en un toque
   openSheet(`
     ${problema ? `<div class="rc-alerta rc-alerta-mini">
       <div class="rc-alerta-tit">⚠️ ${sinAlta ? 'Este código no está dado de alta' : 'Este artículo sale SIN PRECIO'}</div>
       <p>No lo pongas en la estantería: déjalo aparte con una nota. Queda apuntado como <b>INCIDENCIA</b>.</p>
-      <p class="rc-sub">Después toca su línea para escribir el nombre de la caja y haz una 📸 foto del código.</p>
+      ${sinAlta ? `<p class="rc-sub">${conFoto ? 'Pon cuántas han llegado y haz una 📸 foto del artículo: no hace falta escribir nada.' : '📸 Este artículo ya tiene foto.'}</p>` : ''}
     </div>` : ''}
     <div class="qty-sheet-product">
       <div class="prod-avatar">${esc(((p && p.family) || '?').slice(0, 2).toUpperCase())}</div>
@@ -99,10 +108,13 @@ function hojaCantidad(ean, p, problema, onOk, onCancel) {
       <button class="np-btn confirm" id="np-ok">✓</button>
     </div>
     <button class="add-btn" id="np-add"></button>
+    ${conFoto ? '<button class="ph-secondary rc-ancho" id="np-sinfoto"></button>' : ''}
   `, () => { if (!hecho && onCancel) onCancel(); });
   const pintaQ = () => {
     document.getElementById('np-display').textContent = qty;
-    document.getElementById('np-add').textContent = `Han llegado ${qty}`;
+    document.getElementById('np-add').textContent = conFoto ? `📸 Han llegado ${qty} · hacer foto` : `Han llegado ${qty}`;
+    const sf = document.getElementById('np-sinfoto');
+    if (sf) sf.textContent = `Han llegado ${qty} · sin foto`;
   };
   document.querySelector('.qty-quick').onclick = (e) => {
     const b = e.target.closest('[data-q]'); if (!b) return;
@@ -118,8 +130,10 @@ function hojaCantidad(ean, p, problema, onOk, onCancel) {
     pintaQ();
   };
   document.getElementById('np-del').onclick = () => { qty = parseInt(String(qty).slice(0, -1)) || 0; manual = true; pintaQ(); };
-  const ok = () => { if (qty <= 0) return; hecho = true; closeSheet(); onOk(qty); };
-  document.getElementById('np-add').onclick = ok;
+  const ok = (foto = conFoto) => { if (qty <= 0) return; hecho = true; closeSheet(); onOk(qty, foto); };
+  document.getElementById('np-add').onclick = () => ok();
+  const sf = document.getElementById('np-sinfoto');
+  if (sf) sf.onclick = () => ok(false);
   pintaQ();
 }
 
@@ -157,8 +171,8 @@ function pinta() {
 
   document.getElementById('rc-datos').onclick = hojaDatos;
   document.getElementById('rc-mano').onclick = () => hojaLinea(null);
-  document.getElementById('rc-foto').onclick = () => pideFoto(false);
-  document.getElementById('rc-alb').onclick = () => pideFoto(true);
+  document.getElementById('rc-foto').onclick = () => pideFoto({});
+  document.getElementById('rc-alb').onclick = () => pideFoto({ albaran: true });
   document.getElementById('rc-obs').onclick = hojaNotas;
   document.getElementById('rc-enviar').onclick = hojaEnviar;
   document.getElementById('rc-borrar').onclick = confirmaBorrar;
@@ -170,10 +184,10 @@ function pinta() {
 }
 
 function filaHTML(l) {
-  const que = queLePasa(l);
+  const que = queLePasa(l), nf = fotosDeLinea(l.key).length;
   const tit = l.nombre || (l.problema === 'sin_alta' ? '⚠ Código sin alta' : '(sin nombre)');
   return `<button type="button" class="rc-fila ${que ? 'mal' : ''}" data-linea="${esc(l.key)}">
-    <span class="rc-fila-txt"><span class="rc-fila-nom">${esc(tit)}</span>
+    <span class="rc-fila-txt"><span class="rc-fila-nom">${nf ? `<span class="rc-fila-foto">📸${nf > 1 ? nf : ''}</span> ` : ''}${esc(tit)}</span>
       <span class="rc-fila-ean">${esc(l.ean || l.ref || 'sin código')}${l.esperado !== '' ? ` · albarán ${l.esperado}` : ''}</span>
       ${que ? `<span class="rc-fila-que">${esc(que)}</span>` : ''}</span>
     <span class="rc-fila-uds">${l.uds}</span></button>`;
@@ -243,6 +257,8 @@ function hojaLinea(key) {
     </div>
     <label class="xd-label" for="rc-lnota">¿Qué pasa? (roto, aplastado, otro código…)</label>
     <input id="rc-lnota" class="rc-in" type="text" autocomplete="off" maxlength="120">
+    ${!nueva && fotosDeLinea(key).length ? `<div class="rc-fotos">${fotosDeLinea(key).map((f) => `<button type="button" class="rc-foto" data-lfoto="${_fotos.indexOf(f)}" style="background-image:url(${f.url})" aria-label="${esc(f.file.name)}"></button>`).join('')}</div>` : ''}
+    <button type="button" class="ph-secondary rc-ancho" id="rc-lfoto">📸 ${nueva ? 'Guardar y hacer foto (código o artículo)' : 'Hacer otra foto'}</button>
     <button type="button" class="add-btn" id="rc-lok">${nueva ? 'Añadir' : 'Guardar'}</button>
     ${nueva ? '' : '<button type="button" class="ph-danger rc-ancho" id="rc-lquita">Quitar esta línea</button>'}
   `);
@@ -251,18 +267,31 @@ function hojaLinea(key) {
   $('rc-lesp').value = nueva ? '' : l.esperado;
   $('rc-lnota').value = nueva ? '' : l.nota;
   if ($('rc-lnom')) $('rc-lnom').value = nueva ? '' : l.nombre;
-  $('rc-lok').onclick = () => {
+  // conFoto: se puede guardar sin código ni nombre; la foto lo explica (y queda como incidencia para mirarla en la oficina)
+  const guardar = (conFoto) => {
     const datos = { uds: $('rc-luds').value, esperado: $('rc-lesp').value, nota: $('rc-lnota').value };
     if ($('rc-lnom')) datos.nombre = $('rc-lnom').value;
+    let k = key;
     if (nueva) {
       datos.ean = $('rc-lean').value.trim();
-      if (!datos.ean && !limpiaNombre(datos.nombre)) { toast('Escribe el código o el nombre', 'amber'); return; }
+      if (!datos.ean && !limpiaNombre(datos.nombre)) {
+        if (!conFoto) { toast('Escribe el código o el nombre, o haz una foto', 'amber'); return; }
+        datos.nota = [String(datos.nota || '').trim(), 'Sin código legible: ver foto'].filter(Boolean).join('; ');
+      }
       _rec = lineaManual(_rec, datos, datos.ean ? buscar(datos.ean) : undefined, tiendaPrecio(_rec, getTienda()));
+      k = datos.ean ? (lineaDe(_rec, datos.ean) || {}).key : _rec.lineas[_rec.lineas.length - 1].key;
     } else _rec = fijaLinea(_rec, key, datos);
     guarda(); closeSheet(); pinta();
+    if (conFoto && k) pideFoto({ linea: k });
   };
+  $('rc-lok').onclick = () => guardar(false);
+  $('rc-lfoto').onclick = () => guardar(true);
+  document.querySelectorAll('[data-lfoto]').forEach((b) => { b.onclick = () => { closeSheet(); quitaFoto(+b.dataset.lfoto); }; });
   const q = $('rc-lquita');
-  if (q) q.onclick = () => { _rec = quitaLinea(_rec, key); guarda(); closeSheet(); pinta(); };
+  if (q) q.onclick = () => {
+    fotosDeLinea(key).forEach((f) => { URL.revokeObjectURL(f.url); _fotos.splice(_fotos.indexOf(f), 1); });
+    _rec = quitaLinea(_rec, key); guarda(); closeSheet(); pinta();
+  };
 }
 
 function hojaNotas() {
@@ -276,20 +305,30 @@ function hojaNotas() {
 }
 
 // ── Fotos (solo en memoria: se mandan en el correo, no se guardan en la PDA) ──
-// albaran = true: foto del papel → se abre el ajuste de esquinas (estilo CamScanner) ya detectadas; Cancelar deja la foto tal cual
-function pideFoto(albaran) {
+// albaran: foto del papel → se abre el ajuste de esquinas (estilo CamScanner) ya detectadas; Cancelar deja la foto tal cual.
+// linea: foto del artículo nuevo de esa línea (más pequeña, para que quepan muchas en un correo). despues(): al acabar o cancelar.
+const MAX_FOTO = { albaran: 2400, linea: 1024, otra: 1600 };
+function pideFoto({ albaran = false, linea = null } = {}, despues = null) {
   const inp = document.createElement('input');
   inp.type = 'file'; inp.accept = 'image/*'; inp.capture = 'environment';
+  let fin = false;
+  const acaba = () => { if (!fin) { fin = true; if (despues) despues(); } };
+  inp.addEventListener('cancel', acaba);
   inp.onchange = async () => {
-    const f = inp.files && inp.files[0]; if (!f) return;
+    const f = inp.files && inp.files[0]; if (!f) { acaba(); return; }
     try {
-      const n = ++_fotoN;
-      const file = await reduce(f, `${albaran ? 'albaran' : 'foto'}_${n}.jpg`, albaran ? 2400 : 1600);
-      const foto = { file, url: URL.createObjectURL(file), albaran };
+      let nombre;
+      if (linea) {
+        const l = _rec.lineas.find((x) => x.key === linea) || { key: linea };
+        nombre = nombreFotoLinea(l, new Set(_fotos.map((x) => x.file.name)));
+      } else nombre = `${albaran ? 'albaran' : 'foto'}_${++_fotoN}.jpg`;
+      const file = await reduce(f, nombre, MAX_FOTO[albaran ? 'albaran' : linea ? 'linea' : 'otra']);
+      const foto = { file, url: URL.createObjectURL(file), albaran, linea };
       _fotos.push(foto);
       pinta();
-      if (albaran) ajusta(foto); else toast('📸 Foto añadida', 'green', 1200);
+      if (albaran) ajusta(foto); else toast(linea ? `📸 Foto guardada: ${nombre}` : '📸 Foto añadida', 'green', 1400);
     } catch (e) { toast('No se pudo leer la foto', 'red'); pinta(); }
+    acaba();
   };
   inp.click();
 }
@@ -337,8 +376,8 @@ function quitaFoto(i) {
 
 // ── Enviar ───────────────────────────────────────────────────────
 function archivos() {
-  const csv = new File(['﻿' + csvRecepcion(_rec)], nombreCsv(_rec), { type: 'text/csv' });
-  const orden = [..._fotos.filter((f) => f.albaran), ..._fotos.filter((f) => !f.albaran)];   // el albarán, el primero
+  const csv = new File(['﻿' + csvRecepcion(_rec, { fotosLinea: fotosLinea() })], nombreCsv(_rec), { type: 'text/csv' });
+  const orden = [..._fotos.filter((f) => f.albaran), ..._fotos.filter((f) => f.linea), ..._fotos.filter((f) => !f.albaran && !f.linea)];   // el albarán, el primero
   return [...orden.map((f) => f.file), ...(_rec.lineas.length ? [csv] : [])];
 }
 
@@ -368,7 +407,7 @@ function hojaEnviar() {
   if (s) s.onclick = async () => {
     try { await navigator.clipboard?.writeText(LOGISTICA_EMAIL); } catch (e) {}
     try {
-      await navigator.share({ title: asunto(_rec), text: cuerpo(_rec, new Date(), { fotos: _fotos.length }), files });
+      await navigator.share({ title: asunto(_rec), text: cuerpo(_rec, new Date(), { fotos: _fotos.length, fotosLinea: fotosLinea() }), files });
       closeSheet(); hojaConfirmar();
     } catch (e) { if (!e || e.name !== 'AbortError') toast('No se pudo compartir: usa «Abrir el correo»', 'red'); }
   };

@@ -652,6 +652,7 @@
 .rc-fila-txt{flex:1;min-width:0}
 .rc-fila-nom{display:block;font-size:0.84rem;font-weight:700;color:var(--text)}
 .rc-fila-ean{display:block;font-size:0.7rem;color:var(--text2);font-variant-numeric:tabular-nums}
+.rc-fila-foto{font-size:0.8rem;margin-right:2px}
 .rc-fila-que{display:block;font-size:0.72rem;color:var(--red);font-weight:700;margin-top:2px}
 .rc-fila-uds{font-size:1.35rem;font-weight:800;color:var(--text);min-width:2ch;text-align:right}
 .rc-marca{display:flex;gap:8px;align-items:flex-start;font-size:0.78rem;color:var(--text2);margin:4px 2px 12px;line-height:1.3}
