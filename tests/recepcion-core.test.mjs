@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   LOGISTICA_EMAIL, TIPOS_MOV, tiendaDeTerminal, nuevaRecepcion, problemaDe, sumaLectura, fijaLinea, quitaLinea,
   lineaManual, queLePasa, hayIncidencia, tiendaPrecio, recalculaProblemas, lineaDe, faltaDatoRec, asunto, cuerpo, mailtoUrl, csvRecepcion, nombreCsv,
+  nombreFotoLinea,
 } from '../js/recepcion-core.js';
 
 const AHORA = new Date(2026, 11, 18, 10, 32);
@@ -171,8 +172,8 @@ test('csv y nombre de archivo para adjuntar', () => {
   rec = fijaLinea(rec, rec.lineas[0].key, { esperado: 2, nota: 'caja "rota"; ver foto' });
   const c = csvRecepcion(rec);
   const filas = c.split('\r\n');
-  assert.equal(filas[0], 'EAN;Código;Nombre;Pone el albarán;Ha llegado;Qué pasa');
-  assert.equal(filas[1], '3614273760164;PPRA264;PRADA PARADOXE EDP 90;2;1;"Falta 1; caja ""rota""; ver foto"');
+  assert.equal(filas[0], 'EAN;Código;Nombre;Pone el albarán;Ha llegado;Qué pasa;Foto');
+  assert.equal(filas[1], '3614273760164;PPRA264;PRADA PARADOXE EDP 90;2;1;"Falta 1; caja ""rota""; ver foto";');
   assert.equal(nombreCsv(rec, AHORA), 'TE_ENTRADA_EXP-B-26205_18-12-2026.csv');
 });
 
@@ -251,4 +252,32 @@ test('lineaDe: encuentra la línea de un EAN (con o sin ceros) o null', () => {
   const { rec } = sumaLectura(base(), '3614273760164', PERF, 'bcn', 4);
   assert.equal(lineaDe(rec, '03614273760164').uds, 4);
   assert.equal(lineaDe(rec, '999'), null);
+});
+
+test('nombreFotoLinea: nuevo_<EAN>.jpg, sin repetir; sin código articulo_<n>.jpg', () => {
+  let { rec } = sumaLectura(base(), '3614229999990', null, 'bcn');
+  const l = rec.lineas[0];
+  const usados = new Set();
+  const a = nombreFotoLinea(l, usados); usados.add(a);
+  const b = nombreFotoLinea(l, usados); usados.add(b);
+  assert.equal(a, 'nuevo_3614229999990.jpg');
+  assert.equal(b, 'nuevo_3614229999990_2.jpg');
+  rec = lineaManual(rec, { nombre: '', uds: 3 });
+  const m = rec.lineas[1];
+  assert.equal(nombreFotoLinea(m, usados), `articulo_${m.key}.jpg`);
+  assert.equal(nombreFotoLinea({ key: 'cAB/C', ean: 'AB/C' }, new Set()), 'nuevo_ABC.jpg');
+});
+
+test('cuerpo y csv: la foto de cada línea se nombra en INCIDENCIAS y en la columna Foto', () => {
+  let { rec } = sumaLectura(base(), '3614229999990', null, 'bcn', 6);
+  ({ rec } = sumaLectura(rec, '3614273760164', PERF, 'bcn', 2));
+  const k = rec.lineas[0].key;
+  const fotosLinea = { [k]: ['nuevo_3614229999990.jpg', 'nuevo_3614229999990_2.jpg'] };
+  const c = cuerpo(rec, AHORA, { fotos: 2, fotosLinea });
+  assert.match(c, /3614229999990 \| \(sin nombre\) \| — \| 6 \| .*foto: nuevo_3614229999990\.jpg, nuevo_3614229999990_2\.jpg/);
+  assert.doesNotMatch(c.split('LO CONTADO')[1], /foto:/);
+  const filas = csvRecepcion(rec, { fotosLinea }).split('\r\n');
+  assert.equal(filas[1].split(';').at(-1), 'nuevo_3614229999990.jpg nuevo_3614229999990_2.jpg');
+  assert.equal(filas[2].split(';').at(-1), '');
+  assert.doesNotMatch(cuerpo(rec, AHORA), /foto:/);
 });

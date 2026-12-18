@@ -164,8 +164,21 @@ export function asunto(rec) {
 const hora = (d) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 const guion = (v) => (v === '' || v == null ? '—' : String(v));
 
-// opciones: { maxContado: nº de líneas de «LO CONTADO» (por defecto todas), fotos: nº de fotos adjuntas }
-export function cuerpo(rec, ahora = new Date(), { maxContado = Infinity, fotos = 0 } = {}) {
+// Nombre del archivo de una foto ligada a una línea (artículo nuevo): nuevo_<EAN>.jpg; si ya se usó, _2, _3…
+// Sin código: articulo_<clave>.jpg. usados = Set de nombres ya puestos en esta recepción.
+export function nombreFotoLinea(linea, usados = new Set()) {
+  const cod = String(linea.ean || '').replace(/[^0-9A-Za-z-]/g, '');
+  const base = cod ? `nuevo_${cod}` : `articulo_${String(linea.key || '').replace(/[^0-9A-Za-z-]/g, '')}`;
+  let nombre = `${base}.jpg`, i = 1;
+  while (usados.has(nombre)) nombre = `${base}_${++i}.jpg`;
+  return nombre;
+}
+
+const fotosDe = (fotosLinea, l) => (fotosLinea && fotosLinea[l.key]) || [];
+
+// opciones: { maxContado: nº de líneas de «LO CONTADO» (por defecto todas), fotos: nº de fotos adjuntas,
+//             fotosLinea: { claveDeLinea: [nombres de archivo] } (fotos del artículo nuevo) }
+export function cuerpo(rec, ahora = new Date(), { maxContado = Infinity, fotos = 0, fotosLinea = null } = {}) {
   const ini = new Date(rec.inicio || ahora.getTime());
   const inc = rec.lineas.filter((l) => queLePasa(l));
   const uds = rec.lineas.reduce((s, l) => s + l.uds, 0);
@@ -184,7 +197,10 @@ export function cuerpo(rec, ahora = new Date(), { maxContado = Infinity, fotos =
   if (bultosMal(rec)) t.push(`(Bultos: según papel ${rec.bultosPapel}, recibidos ${rec.bultosRecibidos})`);
   if (inc.length) {
     t.push('', `INCIDENCIAS (${inc.length}):`, '  Código o EAN | Nombre del artículo | Pone el albarán | Ha llegado | Qué pasa');
-    for (const l of inc) t.push(`  ${l.ean || l.ref || '—'} | ${l.nombre || '(sin nombre)'} | ${guion(l.esperado)} | ${l.uds} | ${queLePasa(l)}`);
+    for (const l of inc) {
+      const f = fotosDe(fotosLinea, l);
+      t.push(`  ${l.ean || l.ref || '—'} | ${l.nombre || '(sin nombre)'} | ${guion(l.esperado)} | ${l.uds} | ${queLePasa(l)}${f.length ? ` | foto: ${f.join(', ')}` : ''}`);
+    }
   }
   const llegado = rec.lineas.filter((l) => l.uds > 0);
   if (llegado.length) {
@@ -212,9 +228,9 @@ export function mailtoUrl(rec, ahora = new Date(), opciones = {}) {
 
 const celda = (v) => { const s = String(v ?? ''); return /[;"\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
 
-export function csvRecepcion(rec) {
-  const filas = [['EAN', 'Código', 'Nombre', 'Pone el albarán', 'Ha llegado', 'Qué pasa']];
-  for (const l of rec.lineas) filas.push([l.ean, l.ref, l.nombre, l.esperado, l.uds, queLePasa(l)]);
+export function csvRecepcion(rec, { fotosLinea = null } = {}) {
+  const filas = [['EAN', 'Código', 'Nombre', 'Pone el albarán', 'Ha llegado', 'Qué pasa', 'Foto']];
+  for (const l of rec.lineas) filas.push([l.ean, l.ref, l.nombre, l.esperado, l.uds, queLePasa(l), fotosDe(fotosLinea, l).join(' ')]);
   return filas.map((f) => f.map(celda).join(';')).join('\r\n');
 }
 
