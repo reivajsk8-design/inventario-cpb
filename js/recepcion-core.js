@@ -130,10 +130,12 @@ const TXT_PROBLEMA = {
 };
 
 // La columna «Qué pasa» ('' = esa línea está bien)
+// (el «sin alta / sin precio» solo cuenta si ha llegado algo: lo pedido que no ha llegado no está en ninguna estantería)
 export function queLePasa(l) {
   const partes = [];
-  if (TXT_PROBLEMA[l.problema]) partes.push(TXT_PROBLEMA[l.problema]);
-  if (l.esperado !== '' && l.esperado != null) {
+  if (TXT_PROBLEMA[l.problema] && (l.uds > 0 || !l.delPedido)) partes.push(TXT_PROBLEMA[l.problema]);
+  if (l.noPedido) { if (l.uds > 0) partes.push(`NO PEDIDO: apartar para devolver (${l.uds})`); }
+  else if (l.esperado !== '' && l.esperado != null) {
     const d = l.uds - l.esperado;
     if (l.esperado > 0 && l.uds === 0) partes.push('No ha llegado');
     else if (d < 0) partes.push(`Falta ${-d}`);
@@ -142,6 +144,23 @@ export function queLePasa(l) {
   if (l.nota) partes.push(l.nota);
   return partes.join('; ');
 }
+
+// Una palabra por línea (columna «Estado» de la lista adjunta)
+export function estadoLinea(l) {
+  if (l.noPedido && l.uds > 0) return 'NO PEDIDO';
+  if (l.esperado !== '' && l.esperado != null && !l.noPedido) {
+    if (l.esperado > 0 && l.uds === 0) return 'NO HA LLEGADO';
+    if (l.uds < l.esperado) return 'FALTA';
+    if (l.uds > l.esperado) return 'SOBRA';
+  }
+  if (l.uds > 0 && l.problema === 'sin_alta') return 'SIN ALTA';
+  if (l.uds > 0 && l.problema === 'sin_precio') return 'SIN PRECIO';
+  if (l.nota) return 'VER NOTA';
+  return 'OK';
+}
+
+// Con pedido cargado, la columna `esperado` es lo pedido
+export const etiquetaEsperado = (rec) => (rec && rec.pedido ? 'Pedido' : 'Pone el albarán');
 
 const bultosMal = (r) => r.bultosPapel !== '' && r.bultosRecibidos !== '' && r.bultosPapel != null && r.bultosRecibidos != null
   && Number(r.bultosPapel) !== Number(r.bultosRecibidos);
@@ -195,17 +214,37 @@ export function cuerpo(rec, ahora = new Date(), { maxContado = Infinity, fotos =
     `Quién lo ha recibido o contado: ${limpiaNombre(rec.user)}`,
     `Documento: ${limpiaNombre(rec.doc)}`,
     `Proveedor / destino: ${limpiaNombre(rec.proveedor)}`,
+    ...(rec.pedido ? [`Pedido: ${rec.pedido.nombre} · de ${limpiaNombre(rec.pedido.user) || '—'} · ${rec.pedido.fecha || '—'} · ${rec.pedido.lineas} artículos, ${rec.pedido.uds} uds`] : []),
     `Nº de cajas o bultos: según papel ${guion(rec.bultosPapel)} / recibidos ${guion(rec.bultosRecibidos)}`,
     `¿Se ha contado artículo por artículo? ${rec.lineas.length ? 'SÍ (con la PDA)' : 'NO'}`,
     '',
     `RESULTADO: ${hayIncidencia(rec) ? 'CON INCIDENCIAS' : 'TODO OK'}`,
   ];
   if (bultosMal(rec)) t.push(`(Bultos: según papel ${rec.bultosPapel}, recibidos ${rec.bultosRecibidos})`);
+  const filaInc = (l) => {
+    const f = fotosDe(fotosLinea, l);
+    return `  ${l.ean || l.ref || '—'} | ${l.nombre || '(sin nombre)'} | ${guion(l.esperado)} | ${l.uds} | ${queLePasa(l)}${f.length ? ` | foto: ${f.join(', ')}` : ''}`;
+  };
   if (inc.length) {
-    t.push('', `INCIDENCIAS (${inc.length}):`, '  Código o EAN | Nombre del artículo | Pone el albarán | Ha llegado | Qué pasa');
-    for (const l of inc) {
-      const f = fotosDe(fotosLinea, l);
-      t.push(`  ${l.ean || l.ref || '—'} | ${l.nombre || '(sin nombre)'} | ${guion(l.esperado)} | ${l.uds} | ${queLePasa(l)}${f.length ? ` | foto: ${f.join(', ')}` : ''}`);
+    t.push('', `INCIDENCIAS (${inc.length}):`, `  Código o EAN | Nombre del artículo | ${etiquetaEsperado(rec)} | Ha llegado | Qué pasa`);
+    if (!rec.pedido) for (const l of inc) t.push(filaInc(l));
+    else {
+      // con pedido: lo que falta, lo que sobra y lo NO PEDIDO (lo que se devuelve) por separado
+      const falta = inc.filter((l) => l.delPedido && l.uds < l.esperado);
+      const sobra = inc.filter((l) => l.delPedido && l.uds > l.esperado);
+      const nop = inc.filter((l) => l.noPedido && l.uds > 0);
+      const otras = inc.filter((l) => !falta.includes(l) && !sobra.includes(l) && !nop.includes(l));
+      const bloques = [
+        ['FALTA', falta, 'pedido y no ha llegado o llega menos'],
+        ['SOBRA', sobra, 'pedido, pero llega de más'],
+        ['NO PEDIDO', nop, 'apartado para devolver al proveedor'],
+        ['OTRAS', otras, 'otras incidencias'],
+      ];
+      for (const [tit, ls, exp] of bloques) {
+        if (!ls.length) continue;
+        t.push('', `  ${tit} (${ls.length}) — ${exp}:`);
+        for (const l of ls) t.push(filaInc(l));
+      }
     }
   }
   const llegado = rec.lineas.filter((l) => l.uds > 0);
@@ -235,8 +274,8 @@ export function mailtoUrl(rec, ahora = new Date(), opciones = {}) {
 const celda = (v) => { const s = String(v ?? ''); return /[;"\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
 
 export function csvRecepcion(rec, { fotosLinea = null } = {}) {
-  const filas = [['EAN', 'Código', 'Nombre', 'Pone el albarán', 'Ha llegado', 'Qué pasa', 'Foto']];
-  for (const l of rec.lineas) filas.push([l.ean, l.ref, l.nombre, l.esperado, l.uds, queLePasa(l), fotosDe(fotosLinea, l).join(' ')]);
+  const filas = [['EAN', 'Código', 'Nombre', etiquetaEsperado(rec), 'Ha llegado', 'Qué pasa', 'Estado', 'Foto']];
+  for (const l of rec.lineas) filas.push([[l.ean, ...(l.codigos || [])].filter(Boolean).join(' '), l.ref, l.nombre, l.esperado, l.uds, queLePasa(l), estadoLinea(l), fotosDe(fotosLinea, l).join(' ')]);
   return filas.map((f) => f.map(celda).join(';')).join('\r\n');
 }
 
