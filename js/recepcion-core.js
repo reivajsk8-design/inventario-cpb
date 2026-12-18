@@ -95,6 +95,7 @@ export function fijaLinea(rec, key, cambios) {
     const n = { ...l, ...cambios };
     if ('uds' in cambios) n.uds = entero(cambios.uds);
     if ('esperado' in cambios) n.esperado = esperadoDe(cambios.esperado);
+    if (l.delPedido || l.noPedido) n.esperado = l.esperado;   // con pedido cargado, lo pedido no se toca (Jose, 18-12-2026)
     if ('nombre' in cambios) n.nombre = limpiaNombre(cambios.nombre);
     if ('nota' in cambios) n.nota = String(cambios.nota ?? '').trim();
     return n;
@@ -107,11 +108,11 @@ export function quitaLinea(rec, key) { return { ...rec, lineas: rec.lineas.filte
 // Si el EAN ya está en la lista, completa esa línea (lo del papel y lo leído son la misma línea).
 export function lineaManual(rec, { ean = '', ref = '', nombre = '', esperado = '', uds = 0, nota = '' } = {}, producto, tiendaPda) {
   const e = String(ean).trim();
-  const i = e ? rec.lineas.findIndex((l) => l.ean && claveDe(l.ean) === claveDe(e)) : -1;
+  const i = e ? rec.lineas.findIndex((l) => tieneCodigo(l, e)) : -1;
   if (i >= 0) {
     const l = rec.lineas[i];
     const n = { ...l, uds: l.uds + entero(uds) };
-    if (esperado !== '' && esperado != null) n.esperado = esperadoDe(esperado);
+    if (esperado !== '' && esperado != null && !l.delPedido && !l.noPedido) n.esperado = esperadoDe(esperado);
     if (!l.nombre && limpiaNombre(nombre)) n.nombre = limpiaNombre(nombre);
     const nt = String(nota).trim();
     if (nt) n.nota = l.nota ? `${l.nota}; ${nt}` : nt;
@@ -121,6 +122,7 @@ export function lineaManual(rec, { ean = '', ref = '', nombre = '', esperado = '
   let linea = { key: e ? claveDe(e) : 'm' + seq, ean: e, ref, nombre: limpiaNombre(nombre), uds: entero(uds),
     esperado: esperadoDe(esperado), nota: String(nota).trim(), problema: '' };
   if (e && producto !== undefined) linea = conProducto(linea, producto, tiendaPda);
+  if (rec.pedido) linea = { ...linea, esperado: 0, noPedido: true };   // no estaba en el pedido
   return { ...rec, seq, lineas: [...rec.lineas, linea] };
 }
 

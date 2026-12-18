@@ -167,3 +167,19 @@ test('cargar otro pedido sustituye al anterior', () => {
   assert.equal(rec.pedido.nombre, 'otro');
   assert.equal(rec.lineas[0].esperado, 2);
 });
+
+test('a mano con pedido: lo nuevo es NO PEDIDO y lo pedido no cambia', async () => {
+  const { lineaManual, fijaLinea } = await import('../js/recepcion-core.js');
+  let r = cargaPedido(nuevaRecepcion(), { origen: 'excel', nombre: 'p.xlsx', lineas: [{ ref: 'G1', ean: '8400000000017', nombre: 'Imán', qty: 10 }] }, () => null, 'BCN');
+  r = lineaManual(r, { nombre: 'Llavero raro', uds: 3, esperado: 5 });
+  const nueva = r.lineas.at(-1);
+  assert.equal(nueva.noPedido, true);
+  assert.equal(nueva.esperado, 0);
+  r = lineaManual(r, { ean: '8400000000017', uds: 2, esperado: 99 });
+  const iman = r.lineas.find((l) => l.ref === 'G1');
+  assert.equal(iman.uds, 2);
+  assert.equal(iman.esperado, 10);
+  r = fijaLinea(r, iman.key, { uds: 4, esperado: 1 });
+  assert.equal(r.lineas.find((l) => l.ref === 'G1').esperado, 10);
+  assert.equal(r.lineas.find((l) => l.ref === 'G1').uds, 4);
+});
