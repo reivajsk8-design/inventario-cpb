@@ -158,6 +158,6 @@ export function pendientesElegibles(rec) {
 export function progresoPedido(rec) {
   if (!rec.pedido) return null;
   const ls = rec.lineas.filter((l) => l.delPedido);
-  return { articulos: ls.length, llegados: ls.filter((l) => l.uds > 0).length, completos: ls.filter((l) => l.uds >= l.esperado).length,
+  return { articulos: ls.length, llegados: ls.filter((l) => l.uds > 0).length, completos: ls.filter((l) => l.uds === l.esperado).length,
     uds: ls.reduce((a, l) => a + l.uds, 0), udsPedidas: ls.reduce((a, l) => a + l.esperado, 0) };
 }

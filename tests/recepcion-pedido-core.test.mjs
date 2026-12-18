@@ -148,6 +148,8 @@ test('progresoPedido: artículos, llegados, completos y unidades', () => {
   ({ rec } = sumaLectura(rec, '7000000000005', null, 'bcn', 1));
   assert.deepEqual(progresoPedido(rec), { articulos: 3, llegados: 2, completos: 1, uds: 27, udsPedidas: 41 });
   assert.equal(progresoPedido(base()), null);
+  ({ rec } = sumaLectura(rec, '8400000000011', IMAN, 'bcn', 1));   // de más: ya no cuenta como «cuadra»
+  assert.equal(progresoPedido(rec).completos, 0);
 });
 
 test('quitaPedido: fuera lo pedido sin llegar; lo contado se queda sin pedido', () => {
@@ -182,4 +184,12 @@ test('a mano con pedido: lo nuevo es NO PEDIDO y lo pedido no cambia', async () 
   r = fijaLinea(r, iman.key, { uds: 4, esperado: 1 });
   assert.equal(r.lineas.find((l) => l.ref === 'G1').esperado, 10);
   assert.equal(r.lineas.find((l) => l.ref === 'G1').uds, 4);
+});
+
+test('cuerpo: la fecha del pedido no se repite si ya va en el nombre', async () => {
+  const { cuerpo } = await import('../js/recepcion-core.js');
+  let r = { ...nuevaRecepcion(), tienda: 'TE', tipo: 'ENTRADA', proveedor: 'GAVI', user: 'Olga' };
+  r = cargaPedido(r, pedidoDeHistorial({ fecha: '2026-12-04', hora: '10:30', user: 'Stanislava', proveedor: 'GAVI', lineas: [{ ref: 'G1', name: 'Imán', ean: '', qty: 2 }] }), () => null, 'BCN');
+  const t = cuerpo(r, new Date(2026, 11, 18, 12, 0));
+  assert.ok(t.includes('Pedido: GAVI · 04/12/2026 10:30 · de Stanislava · 1 artículos, 2 uds'), t);
 });

@@ -216,7 +216,7 @@ export function cuerpo(rec, ahora = new Date(), { maxContado = Infinity, fotos =
     `Quién lo ha recibido o contado: ${limpiaNombre(rec.user)}`,
     `Documento: ${limpiaNombre(rec.doc)}`,
     `Proveedor / destino: ${limpiaNombre(rec.proveedor)}`,
-    ...(rec.pedido ? [`Pedido: ${rec.pedido.nombre} · de ${limpiaNombre(rec.pedido.user) || '—'} · ${rec.pedido.fecha || '—'} · ${rec.pedido.lineas} artículos, ${rec.pedido.uds} uds`] : []),
+    ...(rec.pedido ? [`Pedido: ${rec.pedido.nombre} · de ${limpiaNombre(rec.pedido.user) || '—'}${rec.pedido.fecha && !String(rec.pedido.nombre).includes(rec.pedido.fecha) ? ' · ' + rec.pedido.fecha : ''} · ${rec.pedido.lineas} artículos, ${rec.pedido.uds} uds`] : []),
     `Nº de cajas o bultos: según papel ${guion(rec.bultosPapel)} / recibidos ${guion(rec.bultosRecibidos)}`,
     `¿Se ha contado artículo por artículo? ${rec.lineas.length ? 'SÍ (con la PDA)' : 'NO'}`,
     '',

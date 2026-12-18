@@ -13,9 +13,13 @@ import {
   LOGISTICA_EMAIL, TIPOS_MOV, TIENDAS_LOG, nuevaRecepcion, problemaDe, lineaDe, sumaLectura, fijaLinea, quitaLinea, lineaManual, queLePasa,
   hayIncidencia, faltaDatoRec, tiendaPrecio, recalculaProblemas, asunto, cuerpo, mailtoUrl, csvRecepcion, nombreCsv, nombreFotoLinea,
 } from './recepcion-core.js';
+import {
+  leePedidoFilas, pedidoDeHistorial, cargaPedido, quitaPedido, lineaPorProductos, asociaCodigo, pendientesElegibles, progresoPedido,
+} from './recepcion-pedido-core.js';
 
 const KEY = 'irec';            // recepción a medias (sin fotos): sobrevive a cerrar la app
 const KEY_HIST = 'irec_hist';  // últimas enviadas (solo el asunto y la fecha)
+const KEY_PEDIDOS = 'ioh';     // historial de Pedidos de esta PDA (lo escribe pedidos.js)
 const PROVEEDORES = ['BSB', 'CISA', 'V&B', 'AHEMBO', 'Alfran'];
 
 let _rec = null, _all = [], _fotos = [], _fotoN = 0, _onBack = null, _gen = 0;
@@ -61,14 +65,80 @@ function alLeer(ean, desdeCamara = false) {
   }
   const p = buscar(ean), tienda = tiendaPrecio(_rec, getTienda());
   const problema = problemaDe(p, tienda);
-  if (problema) beepError(); else beepOk();
   const seguir = () => { if (desdeCamara) setTimeout(resumeCamera, 600); };
+  if (_rec.pedido && !lineaDe(_rec, ean)) {
+    // ¿Es de una línea del pedido aunque venga con otro código? (EAN extra o el mismo artículo en otra tienda)
+    const key = lineaPorProductos(_rec, _all.filter((x) => matchesEan(x, ean)));
+    if (key) { _rec = asociaCodigo(_rec, key, ean); guarda(); }
+    else { beepError(); hojaNoPedido(ean, p, problema, seguir); return; }
+  }
+  if (problema || (lineaDe(_rec, ean) || {}).noPedido) beepError(); else beepOk();
+  cuenta(ean, p, problema, seguir);
+}
+
+function cuenta(ean, p, problema, seguir) {
+  const tienda = tiendaPrecio(_rec, getTienda());
   hojaCantidad(ean, p, problema, (n, conFoto) => {
     const { rec, linea } = sumaLectura(_rec, ean, p, tienda, n);
     _rec = rec; guarda(); pinta();
-    toast(problema ? `⚠ Apuntado como incidencia · ${linea.uds} uds` : `+${n} ${linea.nombre} (llevas ${linea.uds})`, problema ? 'red' : 'green', 1600);
+    const mal = problema || linea.noPedido;
+    const deMas = linea.delPedido && linea.uds > linea.esperado;
+    toast(linea.noPedido ? `⛔ NO PEDIDO · apártalo (${linea.uds})`
+      : problema ? `⚠ Apuntado como incidencia · ${linea.uds} uds`
+      : linea.delPedido ? `+${n} ${linea.nombre} · ${linea.uds} de ${linea.esperado}${deMas ? ' (de más)' : linea.uds === linea.esperado ? ' ✓' : ''}`
+      : `+${n} ${linea.nombre} (llevas ${linea.uds})`, mal ? 'red' : deMas ? 'amber' : 'green', 1800);
     if (conFoto) pideFoto({ linea: linea.key }, seguir); else seguir();
   }, seguir);
+}
+
+// ── Con pedido: lo leído no está en el pedido ──
+function hojaNoPedido(ean, p, problema, seguir) {
+  let hecho = false;
+  const hay = pendientesElegibles(_rec).length;
+  openSheet(`
+    <div class="rc-alerta">
+      <div class="rc-alerta-ico">⛔</div>
+      <div class="rc-alerta-tit">NO PEDIDO — apártalo para devolver</div>
+      <div class="rc-alerta-ean">${esc(p ? p.name : 'Código sin alta')} · ${esc(ean)}</div>
+      <p>Este artículo no está en el pedido. Déjalo aparte: no lo pongas en la estantería.</p>
+      ${hay ? '<p class="rc-sub">Si es un imán, una chancla, un llavero… de una línea del pedido que agrupa varios artículos, tócala abajo.</p>' : ''}
+    </div>
+    <button type="button" class="add-btn" id="rc-np-si">Apuntar como NO PEDIDO</button>
+    ${hay ? '<button type="button" class="ph-secondary rc-ancho" id="rc-np-linea">Es de una línea del pedido…</button>' : ''}
+  `, () => { if (!hecho) seguir(); });
+  document.getElementById('rc-np-si').onclick = () => { hecho = true; closeSheet(); cuenta(ean, p, problema, seguir); };
+  const b = document.getElementById('rc-np-linea');
+  if (b) b.onclick = () => { hecho = true; closeSheet(); hojaEligeLinea(ean, p, problema, seguir); };
+}
+
+function hojaEligeLinea(ean, p, problema, seguir) {
+  let hecho = false;
+  const ls = pendientesElegibles(_rec);
+  openSheet(`
+    <div class="ph-title">¿De qué línea del pedido es?</div>
+    <div class="rc-fila-ean">${esc(p ? p.name : 'Código sin alta')} · ${esc(ean)}</div>
+    <input id="rc-el-q" class="rc-in" type="search" autocomplete="off" placeholder="Buscar: imán, chancla, llavero…">
+    <div class="rc-lista" id="rc-el-l"></div>
+    <button type="button" class="ph-secondary rc-ancho" id="rc-el-no">No es ninguna: NO PEDIDO</button>
+  `, () => { if (!hecho) seguir(); });
+  const lista = document.getElementById('rc-el-l');
+  const pintaL = (q) => {
+    const t = String(q || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    const ver = ls.filter((l) => !t || `${l.nombre} ${l.ref}`.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').includes(t));
+    lista.innerHTML = ver.length ? ver.map((l) => `<button type="button" class="rc-fila" data-el="${esc(l.key)}">
+      <span class="rc-fila-txt"><span class="rc-fila-nom">${esc(l.nombre || l.ref)}</span>
+      <span class="rc-fila-ean">${esc(l.ref || '')}${l.ean || (l.codigos || []).length ? '' : ' · sin código de barras'}</span></span>
+      <span class="rc-fila-uds rc-fila-de">${l.uds}<small>/${l.esperado}</small></span></button>`).join('')
+      : '<p class="rc-sub">Nada con ese nombre.</p>';
+    lista.querySelectorAll('[data-el]').forEach((b) => { b.onclick = () => {
+      hecho = true; closeSheet();
+      _rec = asociaCodigo(_rec, b.dataset.el, ean); guarda(); pinta();
+      beepOk(); cuenta(ean, p, problema, seguir);
+    }; });
+  };
+  document.getElementById('rc-el-q').oninput = (e) => pintaL(e.target.value);
+  document.getElementById('rc-el-no').onclick = () => { hecho = true; closeSheet(); cuenta(ean, p, problema, seguir); };
+  pintaL('');
 }
 
 // Fotos ligadas a una línea (artículo nuevo): se nombran con su código para que en la oficina se sepa qué es cada una
@@ -83,8 +153,13 @@ function hojaCantidad(ean, p, problema, onOk, onCancel) {
   const ya = lineaDe(_rec, ean);
   let qty = QUICK[0], manual = false, hecho = false;
   const sinAlta = problema === 'sin_alta';
+  const noPed = _rec.pedido && !(ya && ya.delPedido);
   const conFoto = sinAlta && !(ya && fotosDeLinea(ya.key).length);   // artículo nuevo sin foto todavía: cantidad + foto en un toque
   openSheet(`
+    ${noPed ? `<div class="rc-alerta rc-alerta-mini">
+      <div class="rc-alerta-tit">⛔ NO PEDIDO</div>
+      <p>No está en el pedido: <b>apártalo para devolver</b>. Pon cuántas han llegado igualmente.</p>
+    </div>` : ''}
     ${problema ? `<div class="rc-alerta rc-alerta-mini">
       <div class="rc-alerta-tit">⚠️ ${sinAlta ? 'Este código no está dado de alta' : 'Este artículo sale SIN PRECIO'}</div>
       <p>No lo pongas en la estantería: déjalo aparte con una nota. Queda apuntado como <b>INCIDENCIA</b>.</p>
@@ -96,7 +171,7 @@ function hojaCantidad(ean, p, problema, onOk, onCancel) {
         <div class="qty-sheet-name">${esc(p ? p.name : (ya && ya.nombre) || 'Código sin alta')}</div>
         ${p ? `<div class="qty-sheet-meta">${esc(p.ref)} · ${esc(p.family || '')}</div>` : ''}
         <div class="qty-sheet-ean">EAN ${esc(ean)}</div>
-        ${ya ? `<div class="rc-ya">Ya contadas: <b>${ya.uds}</b>${ya.esperado !== '' ? ` · pone el albarán: <b>${ya.esperado}</b>` : ''}</div>` : ''}
+        ${ya ? `<div class="rc-ya">Ya contadas: <b>${ya.uds}</b>${ya.delPedido ? ` · pedido: <b>${ya.esperado}</b>` : !ya.noPedido && ya.esperado !== '' ? ` · pone el albarán: <b>${ya.esperado}</b>` : ''}</div>` : ''}
       </div>
     </div>
     <div class="qty-label">¿Cuántas han llegado?</div>
@@ -144,7 +219,9 @@ function pinta() {
   left.textContent = '‹ Albaranes'; left.onclick = salir;
   const r = _rec, inc = hayIncidencia(r), falta = faltaDatoRec(r);
   const uds = r.lineas.reduce((s, l) => s + l.uds, 0);
-  const lineas = [...r.lineas].reverse();
+  const prog = progresoPedido(r);
+  const pendientes = r.pedido ? r.lineas.filter((l) => l.delPedido && l.uds === 0) : [];
+  const lineas = [...r.lineas].reverse().filter((l) => !pendientes.includes(l));
   document.getElementById('main').innerHTML = `
     <div class="rc">
       <button type="button" class="rc-cab ${!(r.tienda && r.tipo) ? '' : inc ? 'mal' : 'bien'}" id="rc-datos">
@@ -159,11 +236,19 @@ function pinta() {
         <button type="button" class="xd-op" id="rc-alb">📄 Albarán</button>
         <button type="button" class="xd-op" id="rc-foto">📸 Foto${_fotos.length ? ` (${_fotos.length})` : ''}</button>
         <button type="button" class="xd-op" id="rc-obs">📝 Notas${r.observaciones ? ' ✓' : ''}</button>
+        <button type="button" class="xd-op" id="rc-ped">🛒 Pedido${r.pedido ? ' ✓' : ''}</button>
       </div>
+      ${prog ? `<button type="button" class="rc-ped" id="rc-ped-cab">
+        <span class="rc-cab-lab">Comparando con el pedido · toca para verlo o quitarlo</span>
+        <span class="rc-ped-nom">🛒 ${esc(r.pedido.proveedor || 'Pedido')}${r.pedido.user ? ' · ' + esc(limpiaNombre(r.pedido.user)) : ''}${r.pedido.fecha ? ' · ' + esc(r.pedido.fecha) : ''}</span>
+        <span class="rc-ped-prog">Llevas <b>${prog.llegados}</b> de <b>${prog.articulos}</b> artículos · ${prog.uds} de ${prog.udsPedidas} uds${prog.completos ? ` · ${prog.completos} ✓` : ''}</span>
+      </button>` : ''}
       ${_fotos.length ? `<div class="rc-fotos">${_fotos.map((f, i) => `<button type="button" class="rc-foto" data-foto="${i}" style="background-image:url(${f.url})" aria-label="Foto ${i + 1}: ajustar o quitar">${f.albaran ? '<span class="rc-foto-tag">📄</span>' : ''}</button>`).join('')}</div>` : ''}
       <div class="rc-total">${r.lineas.length} artículos · ${uds} uds</div>
       ${lineas.length ? `<div class="rc-lista">${lineas.map(filaHTML).join('')}</div>`
         : '<div class="empty-state"><div class="icon">📦</div><p>Aún no has leído nada.<br>Pasa la pistola por el primer artículo.</p></div>'}
+      ${pendientes.length ? `<div class="rc-total">Pendientes del pedido (${pendientes.length}) · aún no ha llegado nada</div>
+        <div class="rc-lista">${pendientes.map(filaHTML).join('')}</div>` : ''}
       <label class="rc-marca"><input type="checkbox" id="rc-marca" ${r.marcaIncidencia ? 'checked' : ''}> Hay una incidencia aunque todo cuadre (explícala en Notas)</label>
       <button type="button" class="add-btn" id="rc-enviar" ${falta ? 'disabled' : ''}>${esc(falta || (inc ? '✉️ Enviar correo · INCIDENCIA' : '✉️ Enviar correo · OK'))}</button>
       <button type="button" class="ph-danger rc-ancho" id="rc-borrar">Empezar otra (borra esta)</button>
@@ -174,6 +259,9 @@ function pinta() {
   document.getElementById('rc-foto').onclick = () => pideFoto({});
   document.getElementById('rc-alb').onclick = () => pideFoto({ albaran: true });
   document.getElementById('rc-obs').onclick = hojaNotas;
+  document.getElementById('rc-ped').onclick = hojaPedido;
+  const pc = document.getElementById('rc-ped-cab');
+  if (pc) pc.onclick = hojaPedido;
   document.getElementById('rc-enviar').onclick = hojaEnviar;
   document.getElementById('rc-borrar').onclick = confirmaBorrar;
   document.getElementById('rc-marca').onchange = (e) => { _rec = { ..._rec, marcaIncidencia: e.target.checked }; guarda(); pinta(); };
@@ -186,11 +274,13 @@ function pinta() {
 function filaHTML(l) {
   const que = queLePasa(l), nf = fotosDeLinea(l.key).length;
   const tit = l.nombre || (l.problema === 'sin_alta' ? '⚠ Código sin alta' : '(sin nombre)');
-  return `<button type="button" class="rc-fila ${que ? 'mal' : ''}" data-linea="${esc(l.key)}">
+  const deMas = l.delPedido && l.uds > l.esperado && !l.problema;
+  const est = l.noPedido ? 'mal' : deMas ? 'ambar' : que ? (l.delPedido && l.uds === 0 ? 'pend' : 'mal') : l.delPedido ? 'ok' : '';
+  return `<button type="button" class="rc-fila ${est}" data-linea="${esc(l.key)}">
     <span class="rc-fila-txt"><span class="rc-fila-nom">${nf ? `<span class="rc-fila-foto">📸${nf > 1 ? nf : ''}</span> ` : ''}${esc(tit)}</span>
-      <span class="rc-fila-ean">${esc(l.ean || l.ref || 'sin código')}${l.esperado !== '' ? ` · albarán ${l.esperado}` : ''}</span>
+      <span class="rc-fila-ean">${esc(l.ean || l.ref || 'sin código')}${l.delPedido ? ` · pedido ${l.esperado}` : !l.noPedido && l.esperado !== '' ? ` · albarán ${l.esperado}` : ''}</span>
       ${que ? `<span class="rc-fila-que">${esc(que)}</span>` : ''}</span>
-    <span class="rc-fila-uds">${l.uds}</span></button>`;
+    <span class="rc-fila-uds">${l.delPedido && l.uds >= l.esperado && !deMas && !que ? '✓ ' : ''}${l.uds}${l.delPedido ? `<small>/${l.esperado}</small>` : ''}</span></button>`;
 }
 
 // ── Hojas ────────────────────────────────────────────────────────
@@ -253,23 +343,25 @@ function hojaLinea(key) {
       <input id="rc-lnom" class="rc-in" type="text" autocomplete="off" maxlength="60">` : ''}
     <div class="rc-docfila">
       <label class="rc-num"><span class="xd-label">Ha llegado</span><input id="rc-luds" class="rc-in" type="number" inputmode="numeric" min="0"></label>
-      <label class="rc-num"><span class="xd-label">Pone el albarán</span><input id="rc-lesp" class="rc-in" type="number" inputmode="numeric" min="0" placeholder="—"></label>
+      ${_rec.pedido ? `<div class="rc-num"><span class="xd-label">Pedido</span><div class="rc-fijo">${nueva || l.noPedido ? 'NO PEDIDO' : l.esperado}</div></div>`
+        : '<label class="rc-num"><span class="xd-label">Pone el albarán</span><input id="rc-lesp" class="rc-in" type="number" inputmode="numeric" min="0" placeholder="—"></label>'}
     </div>
     <label class="xd-label" for="rc-lnota">¿Qué pasa? (roto, aplastado, otro código…)</label>
     <input id="rc-lnota" class="rc-in" type="text" autocomplete="off" maxlength="120">
     ${!nueva && fotosDeLinea(key).length ? `<div class="rc-fotos">${fotosDeLinea(key).map((f) => `<button type="button" class="rc-foto" data-lfoto="${_fotos.indexOf(f)}" style="background-image:url(${f.url})" aria-label="${esc(f.file.name)}"></button>`).join('')}</div>` : ''}
     <button type="button" class="ph-secondary rc-ancho" id="rc-lfoto">📸 ${nueva ? 'Guardar y hacer foto (código o artículo)' : 'Hacer otra foto'}</button>
     <button type="button" class="add-btn" id="rc-lok">${nueva ? 'Añadir' : 'Guardar'}</button>
-    ${nueva ? '' : '<button type="button" class="ph-danger rc-ancho" id="rc-lquita">Quitar esta línea</button>'}
+    ${nueva || l.delPedido ? '' : '<button type="button" class="ph-danger rc-ancho" id="rc-lquita">Quitar esta línea</button>'}
   `);
   const $ = (id) => document.getElementById(id);
   $('rc-luds').value = nueva ? 0 : l.uds;
-  $('rc-lesp').value = nueva ? '' : l.esperado;
+  if ($('rc-lesp')) $('rc-lesp').value = nueva ? '' : l.esperado;
   $('rc-lnota').value = nueva ? '' : l.nota;
   if ($('rc-lnom')) $('rc-lnom').value = nueva ? '' : l.nombre;
   // conFoto: se puede guardar sin código ni nombre; la foto lo explica (y queda como incidencia para mirarla en la oficina)
   const guardar = (conFoto) => {
-    const datos = { uds: $('rc-luds').value, esperado: $('rc-lesp').value, nota: $('rc-lnota').value };
+    const datos = { uds: $('rc-luds').value, nota: $('rc-lnota').value };
+    if ($('rc-lesp')) datos.esperado = $('rc-lesp').value;
     if ($('rc-lnom')) datos.nombre = $('rc-lnom').value;
     let k = key;
     if (nueva) {
@@ -292,6 +384,81 @@ function hojaLinea(key) {
     fotosDeLinea(key).forEach((f) => { URL.revokeObjectURL(f.url); _fotos.splice(_fotos.indexOf(f), 1); });
     _rec = quitaLinea(_rec, key); guarda(); closeSheet(); pinta();
   };
+}
+
+// ── Pedido: del historial de esta PDA o del Excel que llega por correo ──
+function hojaPedido() {
+  if (_rec.pedido) {
+    const pr = progresoPedido(_rec), pd = _rec.pedido;
+    openSheet(`
+      <div class="ph-title">🛒 Pedido cargado</div>
+      <p class="rc-sub">${esc(pd.nombre)}${pd.user ? ' · de ' + esc(limpiaNombre(pd.user)) : ''}${pd.fecha ? ' · ' + esc(pd.fecha) : ''}<br>
+        ${pd.lineas} artículos · ${pd.uds} uds pedidas. Llevas ${pr.llegados} artículos y ${pr.uds} uds.</p>
+      <p class="rc-sub">Lo pedido no se puede cambiar. Si el pedido no es el bueno, quítalo y carga el correcto: lo contado se queda.</p>
+      <button type="button" class="ph-danger rc-ancho" id="rc-pq">Quitar el pedido</button>
+      <button type="button" class="ph-secondary rc-ancho" id="rc-pn">Cerrar</button>`);
+    document.getElementById('rc-pn').onclick = closeSheet;
+    document.getElementById('rc-pq').onclick = () => {
+      openSheet(`
+        <div class="ph-title">¿Quitar el pedido?</div>
+        <p class="rc-sub">Lo que ya has contado se queda. Desaparecen los pendientes y las marcas de pedido.</p>
+        <button type="button" class="ph-danger rc-ancho" id="rc-pqs">Sí, quitar el pedido</button>
+        <button type="button" class="ph-secondary rc-ancho" id="rc-pqn">No</button>`);
+      document.getElementById('rc-pqn').onclick = closeSheet;
+      document.getElementById('rc-pqs').onclick = () => { _rec = quitaPedido(_rec); guarda(); closeSheet(); pinta(); toast('Pedido quitado', 'amber'); };
+    };
+    return;
+  }
+  const hist = carga(KEY_PEDIDOS, []).filter((e) => e && (e.lineas || []).length).slice(0, 25);
+  openSheet(`
+    <div class="ph-title">🛒 ¿Con qué pedido lo comparo?</div>
+    <p class="rc-sub">Elige el pedido de este albarán. Al pasar la pistola verás lo que falta, lo que sobra y lo que no se pidió.</p>
+    <button type="button" class="add-btn" id="rc-px">📂 Abrir el Excel del pedido</button>
+    <input type="file" id="rc-pxf" accept=".xlsx,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" hidden>
+    ${hist.length ? `<div class="rc-total">Pedidos hechos en esta PDA</div><div class="rc-lista">${hist.map((e, i) => `<button type="button" class="rc-fila" data-ph="${i}">
+      <span class="rc-fila-txt"><span class="rc-fila-nom">${esc(e.proveedor || 'Sin proveedor')}</span>
+      <span class="rc-fila-ean">${esc(String(e.fecha || '').split('-').reverse().join('/'))} ${esc(e.hora || '')} · ${esc(limpiaNombre(e.user) || '')}${e.terminal ? ' · ' + esc(e.terminal) : ''}</span></span>
+      <span class="rc-fila-uds">${(e.lineas || []).length}<small> art.</small></span></button>`).join('')}</div>`
+      : '<p class="rc-sub">En esta PDA no hay pedidos guardados. Abre el Excel del pedido que llegó por correo.</p>'}`);
+  const usa = (pedido) => {
+    _rec = cargaPedido(_rec, pedido, (ref) => _all.find((x) => x.ref === ref) || null, getTienda());
+    guarda(); closeSheet(); pinta();
+    toast(`🛒 Pedido cargado · ${pedido.lineas.length} artículos`, 'green');
+  };
+  document.querySelectorAll('[data-ph]').forEach((b) => { b.onclick = () => usa(pedidoDeHistorial(hist[+b.dataset.ph])); });
+  const f = document.getElementById('rc-pxf');
+  document.getElementById('rc-px').onclick = () => f.click();
+  f.onchange = async () => {
+    const file = f.files && f.files[0]; if (!file) return;
+    try {
+      const filas = await leeExcel(file);
+      const r = leePedidoFilas(filas, file.name.replace(/\.xlsx?$/i, ''));
+      if (!r.ok) { toast(r.error, 'red', 4000); return; }
+      usa(r.pedido);
+    } catch (e) { toast('No se pudo leer el Excel: ' + (e && e.message || e), 'red', 4000); }
+  };
+}
+
+function leeExcel(file) {
+  const lee = () => new Promise((res, rej) => {
+    const fr = new FileReader();
+    fr.onload = (e) => {
+      try {
+        const wb = window.XLSX.read(e.target.result, { type: 'array' });
+        res(window.XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, defval: '' }));
+      } catch (err) { rej(err); }
+    };
+    fr.onerror = rej;
+    fr.readAsArrayBuffer(file);
+  });
+  if (window.XLSX) return lee();
+  return new Promise((res, rej) => {
+    const s = document.createElement('script');
+    s.src = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
+    s.onload = () => lee().then(res, rej);
+    s.onerror = () => rej(new Error('sin conexión para abrir Excel'));
+    document.head.appendChild(s);
+  });
 }
 
 function hojaNotas() {

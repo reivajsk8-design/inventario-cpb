@@ -649,6 +649,16 @@
 .rc-lista{display:grid;gap:6px;margin-bottom:12px}
 .rc-fila{display:flex;gap:10px;align-items:center;width:100%;text-align:left;background:var(--surface);border-radius:12px;padding:10px 12px}
 .rc-fila.mal{background:rgba(255,69,58,0.10);border:1px solid rgba(255,69,58,0.35)}
+.rc-fila.ok{background:rgba(48,209,88,0.10);border:1px solid rgba(48,209,88,0.35)}
+.rc-fila.ambar{background:rgba(255,159,10,0.12);border:1px solid rgba(255,159,10,0.45)}
+.rc-fila.ambar .rc-fila-que{color:#ff9f0a}
+.rc-fila.pend{opacity:0.75}
+.rc-fila.pend .rc-fila-que{color:var(--text2)}
+.rc-fila-uds small{font-size:0.75rem;font-weight:700;color:var(--text2)}
+.rc-ped{display:block;width:100%;text-align:left;background:rgba(10,132,255,0.10);border:1px solid rgba(10,132,255,0.4);border-radius:12px;padding:8px 12px;margin:8px 0}
+.rc-ped-nom{display:block;font-size:0.88rem;font-weight:800;color:var(--text)}
+.rc-ped-prog{display:block;font-size:0.78rem;color:var(--text2);margin-top:2px}
+.rc-fijo{font-size:1rem;font-weight:800;padding:10px 4px;color:var(--text)}
 .rc-fila-txt{flex:1;min-width:0}
 .rc-fila-nom{display:block;font-size:0.84rem;font-weight:700;color:var(--text)}
 .rc-fila-ean{display:block;font-size:0.7rem;color:var(--text2);font-variant-numeric:tabular-nums}
