@@ -1,0 +1,361 @@
+// js/recepcion.js — pantalla «📦 Recepción → correo a logística» (se abre desde Albaranes). Lógica en recepcion-core.js.
+// La pantalla de contar no tiene casillas de texto a propósito: la pistola escribe donde esté el foco, así que todo lo que
+// se escribe va en hojas (el lector se pausa con una hoja abierta).
+import { getAllProducts } from './db.js';
+import { toast, esc, setNavTitle, openSheet, closeSheet } from './ui.js';
+import { startScanner, resumeScanner } from './scanner.js';
+import { matchesEan } from './eans.js';
+import { cameraSupported, openCamera, closeCamera, resumeCamera, beepOk, beepError } from './camera-scanner.js';
+import { getTienda } from './tienda.js';
+import { USERS_KEY, recuerdaUsuario, limpiaNombre, fechaCorta } from './export-core.js';
+import {
+  LOGISTICA_EMAIL, TIPOS_MOV, TIENDAS_LOG, nuevaRecepcion, sumaLectura, fijaLinea, quitaLinea, lineaManual, queLePasa,
+  hayIncidencia, faltaDatoRec, tiendaPrecio, recalculaProblemas, asunto, cuerpo, mailtoUrl, csvRecepcion, nombreCsv,
+} from './recepcion-core.js';
+
+const KEY = 'irec';            // recepción a medias (sin fotos): sobrevive a cerrar la app
+const KEY_HIST = 'irec_hist';  // últimas enviadas (solo el asunto y la fecha)
+const PROVEEDORES = ['BSB', 'CISA', 'V&B', 'AHEMBO', 'Alfran'];
+
+let _rec = null, _all = [], _fotos = [], _fotoN = 0, _onBack = null, _gen = 0, _avisadas = new Set(), _avisoAbierto = false;
+let _ultCam = { ean: '', t: 0 };
+const buscar = (ean) => _all.find((x) => matchesEan(x, ean)) || null;
+
+const carga = (k, def) => { try { return JSON.parse(localStorage.getItem(k)) ?? def; } catch (e) { return def; } };
+const guarda = () => localStorage.setItem(KEY, JSON.stringify(_rec));
+
+export function hayRecepcionAMedias() { const r = carga(KEY, null); return !!(r && (r.lineas?.length || r.doc)); }
+
+export async function abrirRecepcion(onBack) {
+  const gen = ++_gen;
+  _onBack = onBack;
+  _all = await getAllProducts();
+  if (gen !== _gen) return;
+  _rec = carga(KEY, null) || nuevaRecepcion();
+  _avisadas = new Set(_rec.lineas.filter((l) => l.problema).map((l) => l.key));
+  pinta();
+  startScanner(alLeer);
+  if (!_rec.tienda && !_rec.lineas.length) hojaDatos();
+}
+
+export function cerrarRecepcion() {
+  _gen++;
+  closeCamera();
+  startScanner(null);
+  _avisoAbierto = false;
+}
+
+// Las fotos viven en memoria hasta que se envía o se borra la recepción (salir a otra pestaña no las pierde)
+function olvidaFotos() { _fotos.forEach((f) => URL.revokeObjectURL(f.url)); _fotos = []; _fotoN = 0; }
+
+function salir() { cerrarRecepcion(); if (_onBack) _onBack(); }
+
+// ── Lectura ──────────────────────────────────────────────────────
+function alLeer(ean, desdeCamara = false) {
+  if (desdeCamara) {
+    // la cámara vuelve a ver el mismo código en el siguiente fotograma: el mismo EAN en menos de 1,5 s no cuenta
+    const ahora = Date.now();
+    if (ean === _ultCam.ean && ahora - _ultCam.t < 1500) { setTimeout(resumeCamera, 400); return; }
+    _ultCam = { ean, t: ahora };
+  }
+  if (_avisoAbierto) closeSheet();   // con el aviso abierto se sigue contando: la lectura lo cierra
+  const { rec, linea } = sumaLectura(_rec, ean, buscar(ean), tiendaPrecio(_rec, getTienda()));
+  _rec = rec; guarda(); pinta();
+  const seguir = () => { if (desdeCamara) setTimeout(resumeCamera, 1200); };
+  if (!linea.problema) { beepOk(); toast(`+1 ${linea.nombre} (${linea.uds})`, 'green', 1200); seguir(); return; }
+  beepError();
+  if (_avisadas.has(linea.key)) { toast(`⚠ ${linea.problema === 'sin_alta' ? 'Código sin alta' : 'Sin precio'} · ${linea.uds} uds`, 'red'); seguir(); return; }
+  _avisadas.add(linea.key);
+  if (desdeCamara) closeCamera();
+  hojaAviso(linea);
+}
+
+function hojaAviso(l) {
+  const sinAlta = l.problema === 'sin_alta';
+  _avisoAbierto = true;
+  openSheet(`
+    <div class="rc-alerta">
+      <div class="rc-alerta-ico">⚠️</div>
+      <div class="rc-alerta-tit">${sinAlta ? 'Este código no está dado de alta' : 'Este artículo sale SIN PRECIO'}</div>
+      <div class="rc-alerta-ean">${esc(l.ean)}${l.nombre ? ' · ' + esc(l.nombre) : ''}</div>
+      <p>No lo pongas en la estantería: déjalo aparte con una nota. Ya queda apuntado como <b>INCIDENCIA</b> en el correo.</p>
+      <p>Haz una foto del código de barras${sinAlta ? ' y escribe el nombre que pone la caja' : ''}.</p>
+    </div>
+    <button type="button" class="add-btn" id="rc-av-foto">📸 Foto del código de barras</button>
+    ${sinAlta ? '<button type="button" class="ph-secondary rc-ancho" id="rc-av-nom">✎ Escribir el nombre de la caja</button>' : ''}
+    <button type="button" class="ph-secondary rc-ancho" id="rc-av-ok">Seguir contando</button>
+  `, () => { _avisoAbierto = false; });
+  resumeScanner();   // el aviso no tiene casillas: la pistola sigue contando (y la siguiente lectura lo cierra)
+  document.getElementById('rc-av-foto').onclick = () => { closeSheet(); pideFoto(); };
+  document.getElementById('rc-av-ok').onclick = () => closeSheet();
+  const nom = document.getElementById('rc-av-nom');
+  if (nom) nom.onclick = () => { closeSheet(); hojaLinea(l.key); };
+}
+
+// ── Pantalla principal ───────────────────────────────────────────
+function pinta() {
+  setNavTitle('Recepción');
+  const left = document.getElementById('btn-nav-left');
+  left.textContent = '‹ Albaranes'; left.onclick = salir;
+  const r = _rec, inc = hayIncidencia(r), falta = faltaDatoRec(r);
+  const uds = r.lineas.reduce((s, l) => s + l.uds, 0);
+  const lineas = [...r.lineas].reverse();
+  document.getElementById('main').innerHTML = `
+    <div class="rc">
+      <button type="button" class="rc-cab ${!(r.tienda && r.tipo) ? '' : inc ? 'mal' : 'bien'}" id="rc-datos">
+        <span class="rc-cab-lab">Asunto del correo · toca para cambiar los datos</span>
+        <span class="rc-cab-asunto">${esc(r.tienda && r.tipo ? asunto(r) : 'Faltan los datos del albarán')}</span>
+        <span class="rc-cab-quien">${esc(limpiaNombre(r.user) || 'Sin nombre')}${r.bultosPapel !== '' || r.bultosRecibidos !== '' ? ` · bultos ${esc(r.bultosPapel === '' ? '—' : r.bultosPapel)} / ${esc(r.bultosRecibidos === '' ? '—' : r.bultosRecibidos)}` : ''}</span>
+      </button>
+      <div class="rc-pista">🔫 Pasa la pistola por el código de la <b>caja o la botella</b>, no por el del albarán.</div>
+      <div class="rc-botones">
+        ${cameraSupported() ? '<button type="button" class="xd-op" id="rc-cam">📷 Cámara</button>' : ''}
+        <button type="button" class="xd-op" id="rc-mano">＋ A mano</button>
+        <button type="button" class="xd-op" id="rc-foto">📸 Foto${_fotos.length ? ` (${_fotos.length})` : ''}</button>
+        <button type="button" class="xd-op" id="rc-obs">📝 Notas${r.observaciones ? ' ✓' : ''}</button>
+      </div>
+      ${_fotos.length ? `<div class="rc-fotos">${_fotos.map((f, i) => `<button type="button" class="rc-foto" data-foto="${i}" style="background-image:url(${f.url})" aria-label="Quitar foto ${i + 1}"></button>`).join('')}</div>` : ''}
+      <div class="rc-total">${r.lineas.length} artículos · ${uds} uds</div>
+      ${lineas.length ? `<div class="rc-lista">${lineas.map(filaHTML).join('')}</div>`
+        : '<div class="empty-state"><div class="icon">📦</div><p>Aún no has leído nada.<br>Pasa la pistola por el primer artículo.</p></div>'}
+      <label class="rc-marca"><input type="checkbox" id="rc-marca" ${r.marcaIncidencia ? 'checked' : ''}> Hay una incidencia aunque todo cuadre (explícala en Notas)</label>
+      <button type="button" class="add-btn" id="rc-enviar" ${falta ? 'disabled' : ''}>${esc(falta || (inc ? '✉️ Enviar correo · INCIDENCIA' : '✉️ Enviar correo · OK'))}</button>
+      <button type="button" class="ph-danger rc-ancho" id="rc-borrar">Empezar otra (borra esta)</button>
+    </div>`;
+
+  document.getElementById('rc-datos').onclick = hojaDatos;
+  document.getElementById('rc-mano').onclick = () => hojaLinea(null);
+  document.getElementById('rc-foto').onclick = pideFoto;
+  document.getElementById('rc-obs').onclick = hojaNotas;
+  document.getElementById('rc-enviar').onclick = hojaEnviar;
+  document.getElementById('rc-borrar').onclick = confirmaBorrar;
+  document.getElementById('rc-marca').onchange = (e) => { _rec = { ..._rec, marcaIncidencia: e.target.checked }; guarda(); pinta(); };
+  const cam = document.getElementById('rc-cam');
+  if (cam) cam.onclick = () => openCamera((ean) => alLeer(ean, true), toast);
+  document.querySelectorAll('[data-linea]').forEach((b) => { b.onclick = () => hojaLinea(b.dataset.linea); });
+  document.querySelectorAll('[data-foto]').forEach((b) => { b.onclick = () => quitaFoto(+b.dataset.foto); });
+}
+
+function filaHTML(l) {
+  const que = queLePasa(l);
+  const tit = l.nombre || (l.problema === 'sin_alta' ? '⚠ Código sin alta' : '(sin nombre)');
+  return `<button type="button" class="rc-fila ${que ? 'mal' : ''}" data-linea="${esc(l.key)}">
+    <span class="rc-fila-txt"><span class="rc-fila-nom">${esc(tit)}</span>
+      <span class="rc-fila-ean">${esc(l.ean || l.ref || 'sin código')}${l.esperado !== '' ? ` · albarán ${l.esperado}` : ''}</span>
+      ${que ? `<span class="rc-fila-que">${esc(que)}</span>` : ''}</span>
+    <span class="rc-fila-uds">${l.uds}</span></button>`;
+}
+
+// ── Hojas ────────────────────────────────────────────────────────
+function hojaDatos() {
+  const d = { ..._rec };
+  const us = recuerdaUsuario(carga(USERS_KEY, []), '');
+  openSheet(`
+    <div class="ph-title">Datos del albarán o movimiento</div>
+    <div class="xd-label">Tienda</div>
+    <div class="xd-fila">${TIENDAS_LOG.map((t) => `<button type="button" class="xd-op" data-tienda="${t}">${t}</button>`).join('')}</div>
+    <div class="xd-label">¿Qué es?</div>
+    <div class="rc-tipos">${TIPOS_MOV.map((t) => `<button type="button" class="xd-op" data-tipo="${t.id}">${t.label}</button>`).join('')}</div>
+    <label class="xd-label" for="rc-doc">Nº de albarán / expedición (tal cual viene)</label>
+    <div class="rc-docfila"><input id="rc-doc" class="rc-in" type="text" autocomplete="off" maxlength="40" placeholder="EXP-B-26205, PT26.00312…">
+      <button type="button" class="xd-op" id="rc-sinpapel">Sin papel</button></div>
+    <label class="xd-label" for="rc-prov">Proveedor (o destino, si es traspaso)</label>
+    <input id="rc-prov" class="rc-in" type="text" autocomplete="off" maxlength="30" placeholder="BSB, CISA…">
+    <div class="xd-users">${PROVEEDORES.map((p) => `<button type="button" class="xd-op" data-prov="${esc(p)}">${esc(p)}</button>`).join('')}</div>
+    <label class="xd-label" for="rc-user">¿Quién lo ha recibido o contado?</label>
+    <input id="rc-user" class="rc-in" type="text" autocomplete="off" autocapitalize="words" maxlength="30" placeholder="Tu nombre…">
+    ${us.length ? `<div class="xd-users">${us.map((u, i) => `<button type="button" class="xd-op" data-user="${i}">${esc(u)}</button>`).join('')}</div>` : ''}
+    <div class="xd-label">Cajas o bultos</div>
+    <div class="rc-docfila">
+      <label class="rc-num"><span class="rc-sub">Según papel</span><input id="rc-bp" class="rc-in" type="number" inputmode="numeric" min="0" placeholder="—"></label>
+      <label class="rc-num"><span class="rc-sub">Recibidos</span><input id="rc-br" class="rc-in" type="number" inputmode="numeric" min="0" placeholder="—"></label></div>
+    <button type="button" class="add-btn" id="rc-dok">Listo, a contar</button>
+  `);
+  const box = document.getElementById('sheet-content');
+  const $ = (id) => document.getElementById(id);
+  $('rc-doc').value = d.doc || ''; $('rc-prov').value = d.proveedor || ''; $('rc-user').value = d.user || '';
+  $('rc-bp').value = d.bultosPapel ?? ''; $('rc-br').value = d.bultosRecibidos ?? '';
+  const marca = () => {
+    box.querySelectorAll('[data-tienda]').forEach((b) => b.classList.toggle('on', b.dataset.tienda === d.tienda));
+    box.querySelectorAll('[data-tipo]').forEach((b) => b.classList.toggle('on', b.dataset.tipo === d.tipo));
+  };
+  box.querySelectorAll('[data-tienda]').forEach((b) => { b.onclick = () => { d.tienda = b.dataset.tienda; marca(); }; });
+  box.querySelectorAll('[data-tipo]').forEach((b) => { b.onclick = () => { d.tipo = b.dataset.tipo; marca(); }; });
+  box.querySelectorAll('[data-prov]').forEach((b) => { b.onclick = () => { $('rc-prov').value = b.dataset.prov; }; });
+  box.querySelectorAll('[data-user]').forEach((b) => { b.onclick = () => { $('rc-user').value = us[+b.dataset.user]; }; });
+  $('rc-sinpapel').onclick = () => { $('rc-doc').value = fechaCorta(new Date()); };
+  $('rc-dok').onclick = () => {
+    const num = (v) => (v === '' ? '' : Math.max(0, Math.trunc(+v) || 0));
+    _rec = { ..._rec, tienda: d.tienda, tipo: d.tipo, doc: limpiaNombre($('rc-doc').value), proveedor: limpiaNombre($('rc-prov').value),
+      user: limpiaNombre($('rc-user').value), bultosPapel: num($('rc-bp').value), bultosRecibidos: num($('rc-br').value) };
+    _rec = recalculaProblemas(_rec, buscar, getTienda());
+    guarda(); closeSheet(); pinta();
+  };
+  marca();
+}
+
+function hojaLinea(key) {
+  const l = key ? _rec.lineas.find((x) => x.key === key) : null;
+  const nueva = !l;
+  openSheet(`
+    <div class="ph-title">${nueva ? 'Añadir artículo a mano' : esc(l.nombre || 'Código sin alta')}</div>
+    ${!nueva && l.ean ? `<div class="rc-fila-ean">${esc(l.ean)}${l.ref ? ' · ' + esc(l.ref) : ''}</div>` : ''}
+    ${nueva ? `<label class="xd-label" for="rc-lean">Código o EAN (si lo tiene)</label>
+      <input id="rc-lean" class="rc-in" type="text" inputmode="numeric" autocomplete="off" maxlength="20">` : ''}
+    ${nueva || l.problema === 'sin_alta' || !l.ref ? `<label class="xd-label" for="rc-lnom">Nombre (el que pone la caja o el albarán)</label>
+      <input id="rc-lnom" class="rc-in" type="text" autocomplete="off" maxlength="60">` : ''}
+    <div class="rc-docfila">
+      <label class="rc-num"><span class="xd-label">Ha llegado</span><input id="rc-luds" class="rc-in" type="number" inputmode="numeric" min="0"></label>
+      <label class="rc-num"><span class="xd-label">Pone el albarán</span><input id="rc-lesp" class="rc-in" type="number" inputmode="numeric" min="0" placeholder="—"></label>
+    </div>
+    <label class="xd-label" for="rc-lnota">¿Qué pasa? (roto, aplastado, otro código…)</label>
+    <input id="rc-lnota" class="rc-in" type="text" autocomplete="off" maxlength="120">
+    <button type="button" class="add-btn" id="rc-lok">${nueva ? 'Añadir' : 'Guardar'}</button>
+    ${nueva ? '' : '<button type="button" class="ph-danger rc-ancho" id="rc-lquita">Quitar esta línea</button>'}
+  `);
+  const $ = (id) => document.getElementById(id);
+  $('rc-luds').value = nueva ? 0 : l.uds;
+  $('rc-lesp').value = nueva ? '' : l.esperado;
+  $('rc-lnota').value = nueva ? '' : l.nota;
+  if ($('rc-lnom')) $('rc-lnom').value = nueva ? '' : l.nombre;
+  $('rc-lok').onclick = () => {
+    const datos = { uds: $('rc-luds').value, esperado: $('rc-lesp').value, nota: $('rc-lnota').value };
+    if ($('rc-lnom')) datos.nombre = $('rc-lnom').value;
+    if (nueva) {
+      datos.ean = $('rc-lean').value.trim();
+      if (!datos.ean && !limpiaNombre(datos.nombre)) { toast('Escribe el código o el nombre', 'amber'); return; }
+      _rec = lineaManual(_rec, datos, datos.ean ? buscar(datos.ean) : undefined, tiendaPrecio(_rec, getTienda()));
+    } else _rec = fijaLinea(_rec, key, datos);
+    guarda(); closeSheet(); pinta();
+  };
+  const q = $('rc-lquita');
+  if (q) q.onclick = () => { _rec = quitaLinea(_rec, key); guarda(); closeSheet(); pinta(); };
+}
+
+function hojaNotas() {
+  openSheet(`
+    <div class="ph-title">Observaciones</div>
+    <textarea id="rc-obs-t" class="rc-in rc-area" maxlength="1500" placeholder="Lo que haya que saber: cajas golpeadas, regalos sin cargo, quién se lo llevó…"></textarea>
+    <button type="button" class="add-btn" id="rc-obs-ok">Guardar</button>`);
+  const t = document.getElementById('rc-obs-t');
+  t.value = _rec.observaciones || '';
+  document.getElementById('rc-obs-ok').onclick = () => { _rec = { ..._rec, observaciones: t.value.trim() }; guarda(); closeSheet(); pinta(); };
+}
+
+// ── Fotos (solo en memoria: se mandan en el correo, no se guardan en la PDA) ──
+function pideFoto() {
+  const inp = document.createElement('input');
+  inp.type = 'file'; inp.accept = 'image/*'; inp.capture = 'environment';
+  inp.onchange = async () => {
+    const f = inp.files && inp.files[0]; if (!f) return;
+    try {
+      const file = await reduce(f, `foto_${++_fotoN}.jpg`);
+      _fotos.push({ file, url: URL.createObjectURL(file) });
+      toast('📸 Foto añadida', 'green', 1200);
+    } catch (e) { toast('No se pudo leer la foto', 'red'); }
+    pinta();
+  };
+  inp.click();
+}
+
+function reduce(file, nombre, max = 1600) {
+  return new Promise((res, rej) => {
+    const img = new Image(), url = URL.createObjectURL(file);
+    img.onload = () => {
+      const k = Math.min(1, max / Math.max(img.width, img.height));
+      const c = document.createElement('canvas');
+      c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      c.toBlob((b) => (b ? res(new File([b], nombre, { type: 'image/jpeg' })) : rej(new Error('foto'))), 'image/jpeg', 0.8);
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); rej(new Error('foto')); };
+    img.src = url;
+  });
+}
+
+function quitaFoto(i) {
+  openSheet(`<div class="ph-title">¿Quitar la foto ${i + 1}?</div>
+    <img src="${_fotos[i].url}" alt="" class="rc-foto-grande">
+    <button type="button" class="ph-danger rc-ancho" id="rc-fq">Quitar</button>
+    <button type="button" class="ph-secondary rc-ancho" id="rc-fn">Dejarla</button>`);
+  document.getElementById('rc-fq').onclick = () => { URL.revokeObjectURL(_fotos[i].url); _fotos.splice(i, 1); closeSheet(); pinta(); };
+  document.getElementById('rc-fn').onclick = () => closeSheet();
+}
+
+// ── Enviar ───────────────────────────────────────────────────────
+function archivos() {
+  const csv = new File(['﻿' + csvRecepcion(_rec)], nombreCsv(_rec), { type: 'text/csv' });
+  return [..._fotos.map((f) => f.file), ...(_rec.lineas.length ? [csv] : [])];
+}
+
+function puedeCompartir(files) {
+  try { return !!(navigator.canShare && files.length && navigator.canShare({ files })); } catch (e) { return false; }
+}
+
+function hojaEnviar() {
+  const falta = faltaDatoRec(_rec);
+  if (falta) { toast(falta, 'amber'); return; }
+  const files = archivos(), share = puedeCompartir(files), inc = hayIncidencia(_rec);
+  openSheet(`
+    <div class="ph-title">Enviar a logística</div>
+    <div class="rc-env-para">Para: <b>${esc(LOGISTICA_EMAIL)}</b></div>
+    <div class="rc-env-asunto ${inc ? 'mal' : 'bien'}">${esc(asunto(_rec))}</div>
+    <div class="rc-env-info">${_fotos.length} foto(s) · ${_rec.lineas.length} artículo(s)${_rec.lineas.length ? ' · lista en archivo adjunto' : ''}</div>
+    ${share ? `<button type="button" class="add-btn" id="rc-share">📤 Enviar con fotos y lista</button>
+      <div class="rc-env-ayuda">Elige <b>Gmail</b>. El asunto y el texto ya van puestos; en «Para» escribe <b>logistica</b> y toca la dirección (ya está copiada).</div>` : ''}
+    <button type="button" class="ph-secondary rc-ancho" id="rc-copia">📋 Copiar el asunto (por si Gmail no lo pone)</button>
+    <button type="button" class="${share ? 'ph-secondary rc-ancho' : 'add-btn'}" id="rc-mail">✉️ Abrir el correo${share ? ' sin adjuntos' : ''}</button>
+    ${!share && _fotos.length ? '<div class="rc-env-ayuda">Este móvil no deja adjuntar desde la app: añade las fotos en Gmail con el clip 📎.</div>' : ''}
+  `);
+  document.getElementById('rc-copia').onclick = async () => {
+    try { await navigator.clipboard.writeText(asunto(_rec)); toast('Asunto copiado: pégalo en Gmail', 'green'); } catch (e) { toast('No se pudo copiar', 'red'); }
+  };
+  const s = document.getElementById('rc-share');
+  if (s) s.onclick = async () => {
+    try { await navigator.clipboard?.writeText(LOGISTICA_EMAIL); } catch (e) {}
+    try {
+      await navigator.share({ title: asunto(_rec), text: cuerpo(_rec, new Date(), { fotos: _fotos.length }), files });
+      closeSheet(); hojaConfirmar();
+    } catch (e) { if (!e || e.name !== 'AbortError') toast('No se pudo compartir: usa «Abrir el correo»', 'red'); }
+  };
+  document.getElementById('rc-mail').onclick = () => {
+    window.location.href = mailtoUrl(_rec, new Date(), { fotos: 0 });
+    closeSheet(); setTimeout(hojaConfirmar, 600);
+  };
+}
+
+function hojaConfirmar() {
+  openSheet(`
+    <div class="ph-title">¿Se ha enviado el correo?</div>
+    <p class="rc-env-ayuda">Si lo has enviado, esta recepción se borra de la PDA (queda en el correo de logística).</p>
+    <button type="button" class="add-btn" id="rc-si">Sí, enviado</button>
+    <button type="button" class="ph-secondary rc-ancho" id="rc-no">No, todavía no</button>`);
+  document.getElementById('rc-si').onclick = () => {
+    const hist = [{ asunto: asunto(_rec), ts: Date.now(), user: _rec.user }, ...carga(KEY_HIST, [])].slice(0, 30);
+    localStorage.setItem(KEY_HIST, JSON.stringify(hist));
+    localStorage.setItem(USERS_KEY, JSON.stringify(recuerdaUsuario(carga(USERS_KEY, []), _rec.user)));
+    localStorage.removeItem(KEY);
+    olvidaFotos();
+    toast('✅ ' + hist[0].asunto, 'green', 3000);
+    closeSheet(); salir();
+  };
+  document.getElementById('rc-no').onclick = () => closeSheet();
+}
+
+function confirmaBorrar() {
+  openSheet(`
+    <div class="ph-title">¿Borrar esta recepción sin enviarla?</div>
+    <p class="rc-env-ayuda">Se pierden los ${_rec.lineas.length} artículos leídos y las fotos.</p>
+    <button type="button" class="ph-danger rc-ancho" id="rc-bsi">Sí, borrar y empezar otra</button>
+    <button type="button" class="ph-secondary rc-ancho" id="rc-bno">No</button>`);
+  document.getElementById('rc-bsi').onclick = () => {
+    localStorage.removeItem(KEY);
+    olvidaFotos();
+    _rec = nuevaRecepcion(); _avisadas = new Set();
+    closeSheet(); pinta(); hojaDatos();
+  };
+  document.getElementById('rc-bno').onclick = () => closeSheet();
+}
+
+export function ultimasEnviadas(n = 5) { return carga(KEY_HIST, []).slice(0, n); }

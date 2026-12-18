@@ -4,6 +4,7 @@ import { toast, esc, setNavTitle } from './ui.js';
 
 import { TERMINALS, TERM_COLORS, defaultTerminal } from './terminales.js';   // D, MSC, E, TF
 import { getTienda } from './tienda.js';
+import { abrirRecepcion, cerrarRecepcion, hayRecepcionAMedias, ultimasEnviadas } from './recepcion.js';
 let _photos = [];
 let _lineas = [];
 
@@ -46,10 +47,12 @@ async function savePhoto(id, data) {
 
 // ── Mount / Unmount ───────────────────────────────────────────────
 export async function mount() {
+  cerrarRecepcion();   // «Actualizar base de datos» vuelve a montar sin desmontar: suelta la pistola de Recepción
   await renderLista();
 }
 
 export function unmount() {
+  cerrarRecepcion();
   const btn = document.getElementById('btn-nav-left');
   if (btn) { btn.textContent = ''; btn.onclick = null; }
   setNavTitle('Inventario CPB');
@@ -66,8 +69,16 @@ async function renderLista() {
   const inc   = items.filter(a => a.estado === 'incidencia').length;
   const pend  = items.filter(a => a.estado === 'pendiente').length;
 
+  const medias = hayRecepcionAMedias();
+  const ultimas = ultimasEnviadas(3);
   document.getElementById('main').innerHTML = `
     <div style="padding:12px">
+      <button type="button" id="btn-recepcion" class="rc-entrada">
+        <span class="rc-entrada-ico">📦</span>
+        <span><span class="rc-entrada-tit">${medias ? 'Seguir la recepción a medias' : 'Recepción → correo a logística'}</span>
+        <span class="rc-entrada-sub">Cuenta con la pistola y la PDA escribe el correo con el asunto bien puesto</span></span>
+      </button>
+      ${ultimas.length ? `<div class="rc-ultimas">${ultimas.map(u => `<div>✉️ ${esc(u.asunto)}</div>`).join('')}</div>` : ''}
       <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-bottom:16px">
         <div style="background:rgba(48,209,88,0.1);border-radius:12px;padding:12px;text-align:center">
           <div style="font-size:1.5rem;font-weight:800;color:var(--green)">${conf}</div>
@@ -102,6 +113,12 @@ async function renderLista() {
       _photos   = await getPhoto(id);
       if (alb) renderForm(alb);
     });
+  });
+
+  document.getElementById('btn-recepcion').addEventListener('click', () => {
+    document.getElementById('fab-alb')?.remove();
+    document.getElementById('main').innerHTML = '<div class="empty-state"><div class="icon">📦</div><p>Abriendo la recepción…</p></div>';
+    abrirRecepcion(() => renderLista());
   });
 
   document.getElementById('fab-alb').addEventListener('click', () => {
