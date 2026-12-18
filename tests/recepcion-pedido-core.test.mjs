@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { leePedidoFilas, pedidoDeHistorial, cargaPedido, quitaPedido, lineaPorProductos, asociaCodigo, sumaEnLinea, pendientesElegibles, progresoPedido } from '../js/recepcion-pedido-core.js';
-import { nuevaRecepcion, sumaLectura, lineaDe } from '../js/recepcion-core.js';
+import { nuevaRecepcion, sumaLectura, lineaDe, tieneCodigo as tieneCod } from '../js/recepcion-core.js';
 
 const CAB_BCN = ['Usuario', 'Terminal', 'REF', 'Nombre', 'EAN', 'Ref. Proveedor', 'Familia', 'Cantidad pedida', 'Coste'];
 const CAB_TF = ['Usuario', 'Terminal', 'Código Proxium', 'Nombre', 'EAN', 'Proveedor del pedido', 'Código del proveedor', 'Familia (Barcelona)', 'Cantidad pedida', 'Coste'];
@@ -124,8 +124,8 @@ test('asociaCodigo: un genérico junta varios códigos y la 2ª lectura casa sol
   rec = asociaCodigo(rec, k, '5000000000024');
   rec = asociaCodigo(rec, k, '0005000000000024');   // el mismo con ceros: no se repite
   const l = rec.lineas[2];
-  assert.equal(l.ean, '5000000000017');
-  assert.deepEqual(l.codigos, ['5000000000024']);
+  assert.equal(l.ean, '');   // la línea del pedido sigue siendo su ref; los códigos van aparte (revisión 1)
+  assert.deepEqual(l.codigos, ['5000000000017', '5000000000024']);
   assert.equal(lineaDe(rec, '5000000000024').key, k);
   ({ rec } = sumaLectura(rec, '5000000000024', null, 'bcn', 2));
   assert.equal(rec.lineas[2].uds, 2);
@@ -192,4 +192,56 @@ test('cuerpo: la fecha del pedido no se repite si ya va en el nombre', async () 
   r = cargaPedido(r, pedidoDeHistorial({ fecha: '2026-12-04', hora: '10:30', user: 'Stanislava', proveedor: 'GAVI', lineas: [{ ref: 'G1', name: 'Imán', ean: '', qty: 2 }] }), () => null, 'BCN');
   const t = cuerpo(r, new Date(2026, 11, 18, 12, 0));
   assert.ok(t.includes('Pedido: GAVI · 04/12/2026 10:30 · de Stanislava · 1 artículos, 2 uds'), t);
+});
+
+// ── arreglos de la revisión (18-12-2026) ──
+test('revisión 1: asociar un código a una línea genérica no le cambia el EAN (sigue «sin código»)', () => {
+  let r = cargaPedido(nuevaRecepcion(), { origen: 'excel', nombre: 'p', lineas: [{ ref: 'R1', ean: '', nombre: 'Imanes', qty: 10 }] }, () => ({ ref: 'R1', name: 'Imanes', pvp: 3 }), 'bcn');
+  const k = r.lineas[0].key;
+  r = asociaCodigo(r, k, '7000000000005');
+  assert.equal(r.lineas[0].ean, '');
+  assert.deepEqual(r.lineas[0].codigos, ['7000000000005']);
+  assert.equal(lineaDe(r, '7000000000005').key, k);
+});
+
+test('revisión 2: al cargar el pedido junta en su línea todo lo ya leído del mismo artículo', () => {
+  const P = { R2: { ref: 'R2', name: 'Llavero', ean: '8400000000111', pvp: 5 } };
+  let r = nuevaRecepcion();
+  ({ rec: r } = sumaLectura(r, '8400000000111', P.R2, 'bcn', 3));
+  ({ rec: r } = sumaLectura(r, '8400000000222', P.R2, 'bcn', 2));   // EAN extra del mismo artículo
+  r = cargaPedido(r, { origen: 'excel', nombre: 'p', lineas: [{ ref: 'R2', ean: '', nombre: 'Llavero', qty: 5 }] }, (ref) => P[ref] || null, 'bcn');
+  assert.equal(r.lineas.length, 1);
+  assert.equal(r.lineas[0].uds, 5);
+  assert.equal(r.lineas[0].delPedido, true);
+  assert.ok(!r.lineas.some((l) => l.noPedido));
+  assert.ok(tieneCod(r.lineas[0], '8400000000222'));
+});
+
+test('revisión 2b: casa lo leído con el artículo de la otra tienda que comparte el EAN', () => {
+  const BCN = { ref: 'R9', name: 'Taza', ean: '8400000000999', pvp: 5 }, TF = { ref: 'TF-R9', name: 'Taza TF', ean: '8400000000999', pvp: 5 };
+  let r = nuevaRecepcion();
+  ({ rec: r } = sumaLectura(r, '8400000000999', TF, 'bcn', 4));
+  r = cargaPedido(r, { origen: 'excel', nombre: 'p', lineas: [{ ref: 'R9', ean: '', nombre: 'Taza', qty: 4 }] }, (ref) => (ref === 'R9' ? BCN : null), 'bcn', () => [BCN, TF]);
+  assert.equal(r.lineas.length, 1);
+  assert.equal(r.lineas[0].uds, 4);
+  assert.equal(r.lineas[0].delPedido, true);
+});
+
+test('revisión 5: quitar el pedido devuelve lo que ponía el albarán', async () => {
+  const { fijaLinea } = await import('../js/recepcion-core.js');
+  let r = nuevaRecepcion();
+  ({ rec: r } = sumaLectura(r, '8400000000111', { ref: 'R2', name: 'Llavero', pvp: 5 }, 'bcn', 3));
+  r = fijaLinea(r, r.lineas[0].key, { esperado: 6 });
+  r = cargaPedido(r, { origen: 'excel', nombre: 'p', lineas: [{ ref: 'R2', ean: '', nombre: 'Llavero', qty: 5 }] }, () => null, 'bcn');
+  assert.equal(r.lineas[0].esperado, 5);
+  r = quitaPedido(r);
+  assert.equal(r.lineas[0].esperado, 6);
+});
+
+test('revisión 6: quitar el pedido no borra un pendiente con nota (ni el que se pida conservar)', () => {
+  let r = cargaPedido(nuevaRecepcion(), { origen: 'excel', nombre: 'p', lineas: [{ ref: 'A', ean: '', nombre: 'A', qty: 1 }, { ref: 'B', ean: '', nombre: 'B', qty: 1 }, { ref: 'C', ean: '', nombre: 'C', qty: 1 }] }, () => null, 'bcn');
+  const [a, b] = r.lineas;
+  r = { ...r, lineas: r.lineas.map((l) => (l.key === a.key ? { ...l, nota: 'caja abierta' } : l)) };
+  const q = quitaPedido(r, (k) => k === b.key);
+  assert.deepEqual(q.lineas.map((l) => l.ref).sort(), ['A', 'B']);
 });

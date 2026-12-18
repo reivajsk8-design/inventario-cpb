@@ -81,30 +81,50 @@ export function pedidoDeHistorial(e) {
 
 // ── Cargar / quitar el pedido en la recepción ────────────────────
 // Lo pedido va en `esperado` (bloqueado en la UI). buscarRef(ref) → producto de la base | null.
-export function quitaPedido(rec) {
-  const lineas = rec.lineas.filter((l) => !(l.delPedido && l.uds === 0)).map((l) => {
+// conservar(key) → true para no borrar un pendiente (p. ej. porque tiene fotos); los que tienen nota se quedan siempre
+export function quitaPedido(rec, conservar = () => false) {
+  const lineas = rec.lineas.filter((l) => !(l.delPedido && l.uds === 0 && !l.nota && !conservar(l.key))).map((l) => {
     const n = { ...l };
-    if (l.delPedido || l.noPedido) n.esperado = '';
-    delete n.delPedido; delete n.noPedido;
+    if (l.delPedido || l.noPedido) n.esperado = 'esperadoAlbaran' in l ? l.esperadoAlbaran : '';   // vuelve lo que ponía el albarán
+    delete n.delPedido; delete n.noPedido; delete n.esperadoAlbaran;
     return n;
   });
   return { ...rec, pedido: null, lineas };
 }
 
-export function cargaPedido(rec, pedido, buscarRef, tiendaPda) {
+// productosDe(ean) → todos los productos de la base con ese código (opcional: el mismo EAN puede estar en Barcelona y en Tenerife)
+// Las líneas juntadas dejan su clave en `fusion` (la pantalla mueve sus fotos a la línea que queda).
+export function cargaPedido(rec, pedido, buscarRef, tiendaPda, productosDe = () => []) {
   const r0 = rec.pedido ? quitaPedido(rec) : rec;
   const t = tiendaPrecio(r0, tiendaPda);
   const lineas = r0.lineas.map((l) => ({ ...l }));
   const usadas = new Set();
   const claves = new Set(lineas.map((l) => l.key));
+  const quitar = new Set();
+  const guardaAlb = (l) => ('esperadoAlbaran' in l ? l.esperadoAlbaran : l.esperado);
   for (const pl of pedido.lineas || []) {
     const p = pl.ref ? buscarRef(pl.ref) : null;
     const ean = txt(pl.ean) || txt(p && p.ean);
-    const i = lineas.findIndex((l, j) => !usadas.has(j) && ((ean && tieneCodigo(l, ean)) || (pl.ref && l.ref === pl.ref)));
-    if (i >= 0) {
+    const casa = (l, j) => !usadas.has(j) && !quitar.has(j) && ((ean && tieneCodigo(l, ean)) || (pl.ref && l.ref === pl.ref)
+      || (pl.ref && l.ean && productosDe(l.ean).some((x) => x && x.ref === pl.ref)));
+    const idx = lineas.map((l, j) => (casa(l, j) ? j : -1)).filter((j) => j >= 0);
+    if (idx.length) {
+      // lo ya leído de ese artículo (EAN principal, EANs extra…) se junta en una sola línea del pedido
+      const [i, ...resto] = idx;
       const l = lineas[i];
-      lineas[i] = { ...l, ref: l.ref || pl.ref, nombre: l.nombre || (p && p.name) || pl.nombre, esperado: pl.qty, delPedido: true };
-      delete lineas[i].noPedido;
+      let n = { ...l, ref: l.ref || pl.ref, nombre: l.nombre || (p && p.name) || pl.nombre, esperado: pl.qty, esperadoAlbaran: guardaAlb(l), delPedido: true,
+        codigos: [...(l.codigos || [])] };
+      for (const j of resto) {
+        const o = lineas[j];
+        n.uds += o.uds;
+        for (const c of [o.ean, ...(o.codigos || [])]) if (c && !tieneCodigo(n, c)) n.codigos.push(c);
+        if (o.nota) n.nota = n.nota ? `${n.nota}; ${o.nota}` : o.nota;
+        if (!n.problema && o.problema) n.problema = o.problema;
+        n.fusion = [...(n.fusion || []), o.key];
+        quitar.add(j);
+      }
+      delete n.noPedido;
+      lineas[i] = n;
       usadas.add(i);
       continue;
     }
@@ -115,10 +135,10 @@ export function cargaPedido(rec, pedido, buscarRef, tiendaPda) {
       problema: p ? problemaDe(p, t) : 'sin_alta', delPedido: true, codigos: [] });
     usadas.add(lineas.length - 1);
   }
-  lineas.forEach((l, j) => { if (!usadas.has(j)) { l.esperado = 0; l.noPedido = true; } });
+  lineas.forEach((l, j) => { if (!usadas.has(j) && !quitar.has(j)) { l.esperadoAlbaran = guardaAlb(l); l.esperado = 0; l.noPedido = true; } });
   const meta = { origen: pedido.origen, nombre: pedido.nombre, proveedor: pedido.proveedor, user: pedido.user, terminal: pedido.terminal,
     fecha: pedido.fecha, lineas: (pedido.lineas || []).length, uds: (pedido.lineas || []).reduce((a, l) => a + l.qty, 0) };
-  return { ...r0, proveedor: txt(r0.proveedor) || txt(pedido.proveedor), pedido: meta, lineas };
+  return { ...r0, proveedor: txt(r0.proveedor) || txt(pedido.proveedor), pedido: meta, lineas: lineas.filter((_, j) => !quitar.has(j)) };
 }
 
 // ── Casar lo leído ───────────────────────────────────────────────
@@ -136,7 +156,7 @@ export function asociaCodigo(rec, key, ean) {
   const e = txt(ean);
   return { ...rec, lineas: rec.lineas.map((l) => {
     if (l.key !== key || !e || tieneCodigo(l, e)) return l;
-    if (!l.ean) return { ...l, ean: e };
+    if (!l.ean && !l.delPedido) return { ...l, ean: e };   // en una línea del pedido el código va aparte: sigue siendo su ref de Proxium
     return { ...l, codigos: [...(l.codigos || []), e] };
   }) };
 }

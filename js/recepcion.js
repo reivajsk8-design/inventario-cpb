@@ -72,12 +72,14 @@ function alLeer(ean, desdeCamara = false) {
     if (key) { _rec = asociaCodigo(_rec, key, ean); guarda(); }
     else { beepError(); hojaNoPedido(ean, p, problema, seguir); return; }
   }
-  if (problema || (lineaDe(_rec, ean) || {}).noPedido) beepError(); else beepOk();
-  cuenta(ean, p, problema, seguir);
+  cuenta(ean, p, problema, seguir, true);
 }
 
-function cuenta(ean, p, problema, seguir) {
+function cuenta(ean, p, problema, seguir, pitar = false) {
   const tienda = tiendaPrecio(_rec, getTienda());
+  const ya = lineaDe(_rec, ean);
+  if (ya && ya.delPedido) problema = ya.problema || '';   // imán de una línea genérica: vale el aviso de su ref de Proxium, no el del código
+  if (pitar) { if (problema || (ya && ya.noPedido)) beepError(); else beepOk(); }
   hojaCantidad(ean, p, problema, (n, conFoto) => {
     const { rec, linea } = sumaLectura(_rec, ean, p, tienda, n);
     _rec = rec; guarda(); pinta();
@@ -370,6 +372,11 @@ function hojaLinea(key) {
         if (!conFoto) { toast('Escribe el código o el nombre, o haz una foto', 'amber'); return; }
         datos.nota = [String(datos.nota || '').trim(), 'Sin código legible: ver foto'].filter(Boolean).join('; ');
       }
+      if (_rec.pedido && datos.ean && !lineaDe(_rec, datos.ean)) {
+        // como con la pistola: si ese código es de un artículo del pedido, suma en su línea (no es NO PEDIDO)
+        const kp = lineaPorProductos(_rec, _all.filter((x) => matchesEan(x, datos.ean)));
+        if (kp) _rec = asociaCodigo(_rec, kp, datos.ean);
+      }
       _rec = lineaManual(_rec, datos, datos.ean ? buscar(datos.ean) : undefined, tiendaPrecio(_rec, getTienda()));
       k = datos.ean ? (lineaDe(_rec, datos.ean) || {}).key : _rec.lineas[_rec.lineas.length - 1].key;
     } else _rec = fijaLinea(_rec, key, datos);
@@ -405,7 +412,7 @@ function hojaPedido() {
         <button type="button" class="ph-danger rc-ancho" id="rc-pqs">Sí, quitar el pedido</button>
         <button type="button" class="ph-secondary rc-ancho" id="rc-pqn">No</button>`);
       document.getElementById('rc-pqn').onclick = closeSheet;
-      document.getElementById('rc-pqs').onclick = () => { _rec = quitaPedido(_rec); guarda(); closeSheet(); pinta(); toast('Pedido quitado', 'amber'); };
+      document.getElementById('rc-pqs').onclick = () => { _rec = quitaPedido(_rec, (k) => fotosDeLinea(k).length > 0); guarda(); closeSheet(); pinta(); toast('Pedido quitado', 'amber'); };
     };
     return;
   }
@@ -421,7 +428,10 @@ function hojaPedido() {
       <span class="rc-fila-uds">${(e.lineas || []).length}<small> art.</small></span></button>`).join('')}</div>`
       : '<p class="rc-sub">En esta PDA no hay pedidos guardados. Abre el Excel del pedido que llegó por correo.</p>'}`);
   const usa = (pedido) => {
-    _rec = cargaPedido(_rec, pedido, (ref) => _all.find((x) => x.ref === ref) || null, getTienda());
+    if (!pedido.lineas.length) { toast('Ese pedido no tiene ningún artículo con cantidad', 'red', 3500); return; }
+    _rec = cargaPedido(_rec, pedido, (ref) => _all.find((x) => x.ref === ref) || null, getTienda(), (ean) => _all.filter((x) => matchesEan(x, ean)));
+    for (const l of _rec.lineas) if (l.fusion) _fotos.forEach((f) => { if (l.fusion.includes(f.linea)) f.linea = l.key; });
+    _rec = { ..._rec, lineas: _rec.lineas.map((l) => { if (!l.fusion) return l; const n = { ...l }; delete n.fusion; return n; }) };
     guarda(); closeSheet(); pinta();
     toast(`🛒 Pedido cargado · ${pedido.lineas.length} artículos`, 'green');
   };
@@ -436,6 +446,7 @@ function hojaPedido() {
       if (!r.ok) { toast(r.error, 'red', 4000); return; }
       usa(r.pedido);
     } catch (e) { toast('No se pudo leer el Excel: ' + (e && e.message || e), 'red', 4000); }
+    finally { f.value = ''; }
   };
 }
 
