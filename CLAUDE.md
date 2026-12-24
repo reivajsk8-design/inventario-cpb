@@ -368,7 +368,7 @@ git push origin main
 - **Adiós al módulo antiguo de Albaranes (18-12-2026, PUBLICADO, Jose: «para no confundir a los chicos»):** la pestaña Albaranes ya solo tiene el botón de Recepción y las últimas enviadas; se quitaron el «+» (`#fab-alb`) y los contadores Conformes/Incidencias/Pendientes. Los albaranes antiguos guardados en la PDA no se borran: quedan plegados en «Albaranes antiguos de esta PDA · N (solo consulta)» y se pueden abrir como antes (`renderForm`). OJO: `automatizacion-cpb/flujos/02-albaran-circuito.js` usaba `#fab-alb` y ya no sirve.
 - **Pendiente:** probar en una PDA real que Gmail recoge el asunto al compartir. Nivel 2 (la PDA sabe lo que debería llegar: packing de BSB, albaranes de FacturaScan) necesita el túnel al servidor.
 
-### 2026-12-24 — 🚬 Tenerife (TF) en el control de tabaco — EN LA RAMA `tabaco-tf`, SIN PUBLICAR (falta el OK de Jose)
+### 2026-12-24 — 🚬 Tenerife (TF) en el control de tabaco — PUBLICADO el 24-12-2026 con el OK de Jose (SW cpb-v136)
 - **Por qué:** Tenerife también tiene almacén de tabaco y el módulo solo ofrecía D, MSC y E (tenía su propia lista en `tabaco.js` y otra en `tabaco-historico.js`).
 - **Ahora:** las dos pantallas (crear el control y ⚙ Ajustes) usan la lista única de `js/terminales.js` con `chipsTerminales(activa)`: D/MSC/E se pintan como siempre y TF con el verde de Pedidos (`TERM_COLORS.TF`). Al crear el control viene marcada TF si la PDA es de Tenerife (`ic_tienda`); en las demás, la E de siempre.
 - **El almacén es del MÓVIL, no de la terminal:** el stock sale de todos los movimientos de `itab`. Cambiar la terminal en Ajustes solo etiqueta los movimientos nuevos. Para Tenerife hay que crear el control en un móvil sin control de tabaco: empieza vacío y su stock sale de un primer inventario.
