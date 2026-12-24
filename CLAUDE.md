@@ -68,6 +68,7 @@ C:\Inventario CPB\          ← GIT ROOT (producción)
     └── tutorial.js         ← Tutorial de primera vez
 └── tests/pedidos-core.test.mjs ← node --test (lógica de pedidos, 7 pruebas)
 └── tests/tabaco-core.test.mjs  ← node --test (núcleo del tabaco, 15 pruebas)
+└── tests/tabaco-terminales.test.mjs ← node --test (Tenerife en el tabaco y aviso al cambiar de terminal, 8 pruebas)
 └── tests/tienda-core.test.mjs  ← node --test (precio por tienda Barcelona/Tenerife)
 ```
 
@@ -312,8 +313,8 @@ git push origin main
 ## Terminales y candado de tienda (2026-10-07)
 
 - **`js/terminales.js`** (puro, con tests): lista ÚNICA `TERMINALS = ['D','MSC','E','TF']` + `TERM_COLORS` + `defaultTerminal(tienda, guardada)`
-  (TF por defecto en una PDA de Tenerife, D en Barcelona). La usan Pedidos (`itp`), el export de pedidos, Albaranes (`itr`) y Resumen. El módulo
-  Tabaco conserva su propia lista (solo Barcelona).
+  (TF por defecto en una PDA de Tenerife, D en Barcelona). La usan Pedidos (`itp`), el export de pedidos, Albaranes (`itr`), Resumen y, desde el
+  24-12-2026, el módulo Tabaco (`chipsTerminales()` y `terminalInicialTabaco()`, en el mismo fichero).
 - **Candado de «Cambiar tienda»** (Resumen → Tienda → Cambiar): `openCambiarTienda` pasa antes por `candadoSupervisor()` en `js/tienda.js`. Vale el
   PIN de administrador del módulo Tabaco si la PDA lo tiene; si no, un **PIN de supervisor propio de la PDA** (`localStorage.ic_pinsup` = `{salt, hash}`,
   PBKDF2 de `tabaco-core`) que se crea la primera vez que alguien pulsa Cambiar (se pide dos veces). 5 fallos seguidos → 30 s de espera. Puros en
@@ -366,3 +367,10 @@ git push origin main
 - **Fotos guardadas en la PDA hasta enviar (18-12-2026, PUBLICADO SW v135, Jose):** las fotos de la Recepción ya no se pierden si se cierra la app o se apaga la PDA: se guardan en IndexedDB con `setMeta('irec-fotos', [{nombre, blob, albaran, linea, ajustada}])` (store `meta`, sin subir `DB_VERSION`) en cada foto nueva, ajuste, quitar foto, quitar línea o fusión al cargar pedido (`guardaFotos`, escrituras en cola). `abrirRecepcion` las recupera si hay recepción a medias (toast «📸 N foto(s) recuperada(s)», `_fotoN` se rehace por los nombres) y las borra si no la hay; `olvidaFotos` (enviar o borrar) las borra. Si IndexedDB falla: aviso ámbar «no cierres la app hasta enviar». Navegador: 66 comprobaciones (check 32: recargar con 2 y con 4 fotos, albarán marcado, borradas al enviar). La guía PDF de las tiendas se rehízo: «Lo contado y las fotos siguen ahí» y captura de Albaranes sin el «+».
 - **Adiós al módulo antiguo de Albaranes (18-12-2026, PUBLICADO, Jose: «para no confundir a los chicos»):** la pestaña Albaranes ya solo tiene el botón de Recepción y las últimas enviadas; se quitaron el «+» (`#fab-alb`) y los contadores Conformes/Incidencias/Pendientes. Los albaranes antiguos guardados en la PDA no se borran: quedan plegados en «Albaranes antiguos de esta PDA · N (solo consulta)» y se pueden abrir como antes (`renderForm`). OJO: `automatizacion-cpb/flujos/02-albaran-circuito.js` usaba `#fab-alb` y ya no sirve.
 - **Pendiente:** probar en una PDA real que Gmail recoge el asunto al compartir. Nivel 2 (la PDA sabe lo que debería llegar: packing de BSB, albaranes de FacturaScan) necesita el túnel al servidor.
+
+### 2026-12-24 — 🚬 Tenerife (TF) en el control de tabaco — EN LA RAMA `tabaco-tf`, SIN PUBLICAR (falta el OK de Jose)
+- **Por qué:** Tenerife también tiene almacén de tabaco y el módulo solo ofrecía D, MSC y E (tenía su propia lista en `tabaco.js` y otra en `tabaco-historico.js`).
+- **Ahora:** las dos pantallas (crear el control y ⚙ Ajustes) usan la lista única de `js/terminales.js` con `chipsTerminales(activa)`: D/MSC/E se pintan como siempre y TF con el verde de Pedidos (`TERM_COLORS.TF`). Al crear el control viene marcada TF si la PDA es de Tenerife (`ic_tienda`); en las demás, la E de siempre.
+- **El almacén es del MÓVIL, no de la terminal:** el stock sale de todos los movimientos de `itab`. Cambiar la terminal en Ajustes solo etiqueta los movimientos nuevos. Para Tenerife hay que crear el control en un móvil sin control de tabaco: empieza vacío y su stock sale de un primer inventario.
+- **Aviso al cambiar de terminal** (`avisoCambioTerminal(estado, nueva)` en `tabaco-core.js`): si el móvil ya tiene movimientos, pregunta antes (no bloquea) y nombra la terminal de los movimientos guardados, no la del ajuste. No se tocan movimientos, huella, PIN ni numeración de vales.
+- **Pruebas:** `node --test tests/*.test.mjs` 119 · navegador, `docs/superpowers/tests/` (solo en local): `humo_tabaco_tf.mjs` (60: recorrido entero con TF en un perfil limpio, el aviso, y la Terminal E comparada pantalla a pantalla con la versión publicada), `humo_tabaco.mjs` 230, `humo_pedido.mjs` 36, `humo_tienda.mjs` 16. Con `CPB_ROOT` se apunta a otra carpeta.

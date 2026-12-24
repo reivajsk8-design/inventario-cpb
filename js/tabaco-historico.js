@@ -1,13 +1,13 @@
 // js/tabaco-historico.js — stock, descuadres/regularización, histórico/anulación, ajustes y exports del módulo de tabaco
 import { openSheet, closeSheet, toast, esc } from './ui.js';
-import { descuadres, valesPendientes, anulados, filasExcelHistorico, filasExcelRegularizacion, resumenDia, nombreArchivo, fmtFecha, fmtHora, totalLineas, detalleMov, estadoMov, aplicarMovimiento, indexarPorId } from './tabaco-core.js';
+import { descuadres, valesPendientes, anulados, filasExcelHistorico, filasExcelRegularizacion, resumenDia, nombreArchivo, fmtFecha, fmtHora, totalLineas, detalleMov, estadoMov, aplicarMovimiento, indexarPorId, avisoCambioTerminal } from './tabaco-core.js';
 import { registrar, verificarIntegridad, altaPersona, cambiarPinPersona, bajaPersona, cambiarPinAdmin, exportarCopia, borrarModulo } from './tabaco-store.js';
+import { chipsTerminales } from './terminales.js';
 
 const cont = () => document.getElementById('main');
 const TIPO_TXT = { inventario: '📋 Inventario', salida: '➜ Salida', recepcion: '✔ Recepción', entrada: '⬅ Entrada', anulacion: '↩ Anulación', regularizacion: '🧾 Regularización' };
 // Todo lo que registra el administrador (regularizar, anular) va a su nombre: nunca al de una persona.
 const ADMIN = { id: 'admin', nombre: 'Administrador' };
-const TERMINALS = ['D', 'MSC', 'E'];
 // Rótulo de sección / separador de día (sin clase nueva: el CSS del módulo no cambia).
 const ROT = 'font-size:0.7rem;color:var(--text3);font-weight:700;text-transform:uppercase;letter-spacing:0.04em';
 const plural = (n, uno, varios) => n + ' ' + (n === 1 ? uno : varios);
@@ -421,7 +421,7 @@ export async function abrirAjustes(ctx) {
           <div class="tb-row"><input class="tb-input" id="tb-alta-nombre" placeholder="Nombre"><input class="tb-input" id="tb-alta-pin" type="password" inputmode="numeric" maxlength="6" placeholder="PIN"></div>
           <button class="add-btn" id="tb-alta">Dar de alta</button>`)}
         ${seccion('Terminal', `
-          <div class="chip-row" id="tb-aj-term">${TERMINALS.map(t => `<button class="chip ${t === e.terminal ? 'on' : 'off'}" data-t="${t}">Term. ${t}</button>`).join('')}</div>
+          <div class="chip-row" id="tb-aj-term">${chipsTerminales(e.terminal)}</div>
           <div class="tb-card"><div class="tb-s">Solo afecta a los movimientos NUEVOS: los que ya están registrados guardan el terminal que tenían.</div></div>`)}
         ${seccion('Recepción en tienda', `
           <label class="tb-toggle"><span>Confirmar la recepción en tienda con PIN</span><input type="checkbox" id="tb-recepcion" ${e.ajustes.recepcion ? 'checked' : ''}></label>
@@ -466,6 +466,8 @@ export async function abrirAjustes(ctx) {
     };
     document.getElementById('tb-aj-term').onclick = ev => {
       const b = ev.target.closest('[data-t]'); if (!b) return;
+      const aviso = avisoCambioTerminal(ctx.estado, b.dataset.t);
+      if (aviso && !confirm(aviso)) return;
       ctx.estado.terminal = b.dataset.t;
       if (!ctx.guardar(ctx.estado)) return;
       toast('Los movimientos nuevos van al Terminal ' + b.dataset.t, 'green');

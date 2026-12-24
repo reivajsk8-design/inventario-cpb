@@ -15,3 +15,16 @@ export function defaultTerminal(tienda, saved) {
   if (saved && TERMINALS.includes(saved)) return saved;
   return tienda === 'tf' ? 'TF' : 'D';
 }
+
+// ── Control de tabaco del almacén ──
+// Terminal que viene marcada al crear el control: TF en una PDA de Tenerife; en las demás, la E de siempre.
+export function terminalInicialTabaco(tienda) { return tienda === 'tf' ? 'TF' : 'E'; }
+
+// Botones de terminal del Tabaco (crear el control y Ajustes). TF lleva el verde de Pedidos; las demás, el estilo de siempre.
+export function chipsTerminales(activa) {
+  return TERMINALS.map(t => {
+    const on = t === activa, c = TERM_COLORS[t];
+    const color = t === 'TF' ? ` style="background:${on ? c.bg : c.bgOff};color:${on ? c.color : c.colorOff}"` : '';
+    return `<button class="chip ${on ? 'on' : 'off'}" data-t="${t}"${color}>Term. ${t}</button>`;
+  }).join('');
+}

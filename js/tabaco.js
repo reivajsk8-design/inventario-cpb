@@ -9,8 +9,9 @@ import { cargar, guardar, crear, registrar, verificarIntegridad, buscarPersonaPo
 import { abrirInventario } from './tabaco-inventario.js';
 import { abrirPedido, textoBotonPedido } from './tabaco-pedido.js';
 import { abrirStock, abrirDescuadres, abrirHistorico, abrirAjustes, compartirTexto } from './tabaco-historico.js';
+import { chipsTerminales, terminalInicialTabaco } from './terminales.js';
+import { getTienda } from './tienda.js';
 
-const TERMINALS = ['D', 'MSC', 'E'];
 let _estado = null, _all = [], _integridad = { ok: true, problemas: [], avisos: [], n: 0 }, _onEan = null, _onCam = null, _pinFallos = 0, _pinBloqueoHasta = 0;
 let _anterior = null;   // rastro de un registro que hubo antes en este móvil (si lo hay)
 // `mount()` tarda (lee la BD de artículos y comprueba la cadena). Si mientras carga se cambia de
@@ -143,6 +144,7 @@ async function refrescar() {
 // ---------- setup ----------
 function renderSetup() {
   _onEan = null;
+  let term = terminalInicialTabaco(getTienda());
   cont().innerHTML = `
     <div class="tb-wrap">
       <div class="tb-head"><h2>🚬 Control de tabaco del almacén</h2></div>
@@ -150,13 +152,12 @@ function renderSetup() {
       <div class="tb-card"><div class="tb-k">Primera vez en este móvil</div>
         <div class="tb-s" style="margin-top:6px">Crea el PIN de administrador (de 4 a 6 dígitos). Con él darás de alta a las personas que sacan tabaco, regularizarás descuadres y verás los ajustes. Guárdalo bien: no se puede recuperar.</div></div>
       <label class="tb-k" style="font-size:0.75rem">Terminal</label>
-      <div class="chip-row" id="tb-term">${TERMINALS.map(t => `<button class="chip ${t === 'E' ? 'on' : 'off'}" data-t="${t}">Term. ${t}</button>`).join('')}</div>
+      <div class="chip-row" id="tb-term">${chipsTerminales(term)}</div>
       <input class="tb-input" id="tb-pin1" type="password" inputmode="numeric" maxlength="6" placeholder="PIN de administrador">
       <input class="tb-input" id="tb-pin2" type="password" inputmode="numeric" maxlength="6" placeholder="Repite el PIN">
       <button class="add-btn" id="tb-crear">Crear el control de tabaco</button>
     </div>`;
-  let term = 'E';
-  document.getElementById('tb-term').addEventListener('click', e => { const b = e.target.closest('[data-t]'); if (!b) return; term = b.dataset.t; document.querySelectorAll('#tb-term .chip').forEach(c => { c.classList.toggle('on', c === b); c.classList.toggle('off', c !== b); }); });
+  document.getElementById('tb-term').addEventListener('click', e => { const b = e.target.closest('[data-t]'); if (!b) return; term = b.dataset.t; document.getElementById('tb-term').innerHTML = chipsTerminales(term); });
   document.getElementById('tb-crear').addEventListener('click', async () => {
     const a = document.getElementById('tb-pin1').value, b = document.getElementById('tb-pin2').value;
     if (!pinValido(a)) return toast('El PIN debe tener de 4 a 6 dígitos', 'red');

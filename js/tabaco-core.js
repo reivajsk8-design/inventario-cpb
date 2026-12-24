@@ -34,6 +34,15 @@ export function nuevoEstado(terminal, admin) {
 // (extra.sinRecepcion), sin quedar «en camino». Un estado antiguo sin la clave cuenta como apagada.
 export function recepcionActiva(estado) { return !!(estado && estado.ajustes && estado.ajustes.recepcion); }
 
+// Cambiar la terminal en Ajustes solo etiqueta los movimientos NUEVOS: el stock sigue siendo el de este móvil. Con
+// movimientos ya hechos se pregunta antes ('' = no hace falta). La terminal que se nombra es la de los movimientos
+// guardados, no la del ajuste: si ya se cambió una vez por error, el ajuste diría la que no es.
+export function avisoCambioTerminal(estado, nueva) {
+  if (!estado.movs.length || nueva === estado.terminal) return '';
+  const deQuien = [...new Set(estado.movs.map(m => m.terminal))].join(' y ');
+  return `Este móvil ya tiene stock de la Terminal ${deQuien}. Cambiar la terminal no cambia el stock. Para Tenerife, crea el control en un móvil nuevo.\n\n¿Cambiarla de todas formas?`;
+}
+
 export function canonical(obj) {
   return JSON.stringify(obj, (k, v) => (v && typeof v === 'object' && !Array.isArray(v))
     ? Object.keys(v).sort().reduce((o, key) => { o[key] = v[key]; return o; }, {}) : v);
