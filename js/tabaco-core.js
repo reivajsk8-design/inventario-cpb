@@ -43,6 +43,12 @@ export function avisoCambioTerminal(estado, nueva) {
   return `Este móvil ya tiene stock de la Terminal ${deQuien}. Cambiar la terminal no cambia el stock. Para Tenerife, crea el control en un móvil nuevo.\n\n¿Cambiarla de todas formas?`;
 }
 
+// De dónde viene una entrada al almacén. En Tenerife el tabaco llega de dos proveedores: Casemates Iberia (que es
+// CISA) y Cebelander S.L.; en las terminales de Barcelona, solo de CISA.
+export function motivosEntrada(terminal) {
+  return ['Llegada CISA', ...(terminal === 'TF' ? ['Llegada Cebelander'] : []), 'Vuelve de tienda', 'Otro'];
+}
+
 export function canonical(obj) {
   return JSON.stringify(obj, (k, v) => (v && typeof v === 'object' && !Array.isArray(v))
     ? Object.keys(v).sort().reduce((o, key) => { o[key] = v[key]; return o; }, {}) : v);

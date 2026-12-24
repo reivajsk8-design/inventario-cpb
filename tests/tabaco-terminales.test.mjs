@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { TERMINALS, TERM_COLORS, chipsTerminales, terminalInicialTabaco } from '../js/terminales.js';
-import { nuevoEstado, crearMovimiento, verificarCadena, calcularStock, siguienteVale, resumenDia, nombreArchivo, filasExcelHistorico, avisoCambioTerminal } from '../js/tabaco-core.js';
+import { nuevoEstado, crearMovimiento, verificarCadena, calcularStock, siguienteVale, resumenDia, nombreArchivo, filasExcelHistorico, avisoCambioTerminal, motivosEntrada, detalleMov } from '../js/tabaco-core.js';
 
 const ANA = { id: 'p_ana', nombre: 'Ana' };
 const L = (ref, qty) => ({ ref, name: 'CARTON ' + ref, ean: '', qty });
@@ -73,5 +73,19 @@ test('cambiar la terminal no toca lo ya registrado: mismos eslabones, mismo stoc
   assert.equal(JSON.stringify(e.movs), antes);
   await anotar(e, { tipo: 'salida', persona: ANA, lineas: [L('MARG40', 1)], extra: { vale: 'V-0001' } });
   assert.deepEqual(e.movs.map(m => m.terminal), ['E', 'TF']);
+  assert.equal((await verificarCadena(e.movs)).ok, true);
+});
+
+test('motivosEntrada: en TF se añade «Llegada Cebelander»; en las demás terminales, los tres de siempre', () => {
+  assert.deepEqual(motivosEntrada('TF'), ['Llegada CISA', 'Llegada Cebelander', 'Vuelve de tienda', 'Otro']);
+  for (const t of ['D', 'MSC', 'E']) assert.deepEqual(motivosEntrada(t), ['Llegada CISA', 'Vuelve de tienda', 'Otro']);
+});
+
+test('una entrada de Cebelander suma al stock y su motivo sale en el detalle y en el Excel', async () => {
+  const e = nuevoEstado('TF', {});
+  const m = await anotar(e, { tipo: 'entrada', persona: ANA, lineas: [L('CI-CAMB20', 7)], extra: { motivo: motivosEntrada('TF')[1] } });
+  assert.deepEqual(e.stock, { 'CI-CAMB20': 7 });
+  assert.equal(detalleMov(m), 'Llegada Cebelander');
+  assert.equal(filasExcelHistorico(e.movs, { ok: true })[1][12], 'Llegada Cebelander');
   assert.equal((await verificarCadena(e.movs)).ok, true);
 });

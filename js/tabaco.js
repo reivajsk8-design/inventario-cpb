@@ -4,7 +4,7 @@ import { openSheet, closeSheet, openQtySheet, toast, esc } from './ui.js';
 import { startScanner } from './scanner.js';
 import { matchesEan, openAssignEanSheet } from './eans.js';
 import { cameraSupported, openCamera, closeCamera, resumeCamera, beepError, beepOk } from './camera-scanner.js';
-import { esTabaco, infoRefs, valesPendientes, descuadres, anulados, totalLineas, fmtFecha, fmtHora, siguienteVale, pinValido, calcularStock, recepcionActiva } from './tabaco-core.js';
+import { esTabaco, infoRefs, valesPendientes, descuadres, anulados, totalLineas, fmtFecha, fmtHora, siguienteVale, pinValido, calcularStock, recepcionActiva, motivosEntrada } from './tabaco-core.js';
 import { cargar, guardar, crear, registrar, verificarIntegridad, buscarPersonaPorPin, esAdminPin, registroAnterior, KEY } from './tabaco-store.js';
 import { abrirInventario } from './tabaco-inventario.js';
 import { abrirPedido, textoBotonPedido } from './tabaco-pedido.js';
@@ -364,7 +364,7 @@ async function abrirMovimiento(tipo) {
       <div class="tb-wrap">
         <div class="tb-head"><h2>${tipo === 'salida' ? '➜ Salida a tienda' : '⬅ Entrada al almacén'}</h2><button class="tb-link" id="tb-cancel">Cancelar</button></div>
         <div class="tb-card"><div class="tb-k">${esc(borr.personaNombre)}</div><div class="tb-v">${total} <span style="font-size:0.85rem;font-weight:600">uds · ${borr.lineas.length} artículo${borr.lineas.length === 1 ? '' : 's'}</span></div><div class="tb-s">Pistolea o usa la cámara 📷 (arriba a la derecha). Cada lectura pide la cantidad.</div></div>
-        ${tipo === 'entrada' ? `<div class="chip-row" id="tb-motivo">${['Llegada CISA', 'Vuelve de tienda', 'Otro'].map(m => `<button class="chip ${borr.motivo === m ? 'on' : 'off'}" data-m="${esc(m)}">${esc(m)}</button>`).join('')}</div>` : ''}
+        ${tipo === 'entrada' ? `<div class="chip-row" id="tb-motivo" style="flex-wrap:wrap">${motivosEntrada(_estado.terminal).map(m => `<button class="chip ${borr.motivo === m ? 'on' : 'off'}" data-m="${esc(m)}">${esc(m)}</button>`).join('')}</div>` : ''}
         <button class="tb-btn" id="tb-buscar">🔍 Buscar artículo<small>si no lee el código</small></button>
         <div class="tb-lines">${borr.lineas.length ? borr.lineas.map((l, i) => `<button class="tb-line" data-i="${i}" style="width:100%;text-align:left"><div class="tb-n">${esc(l.name)}<div class="tb-m">${esc(l.ref)} · en almacén ${stock()[l.ref] || 0}</div></div><div class="tb-q">${l.qty}</div></button>`).join('') : '<div class="tb-empty">Todavía no hay líneas</div>'}</div>
         <input class="tb-input" id="tb-nota" placeholder="Nota (precinto, caja, observación…)" value="${esc(borr.nota)}">
