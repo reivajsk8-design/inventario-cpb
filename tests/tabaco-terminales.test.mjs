@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { TERMINALS, TERM_COLORS, chipsTerminales, terminalInicialTabaco } from '../js/terminales.js';
-import { nuevoEstado, crearMovimiento, verificarCadena, calcularStock, siguienteVale, resumenDia, nombreArchivo, filasExcelHistorico, avisoCambioTerminal, motivosEntrada, detalleMov } from '../js/tabaco-core.js';
+import { nuevoEstado, crearMovimiento, verificarCadena, calcularStock, siguienteVale, resumenDia, nombreArchivo, filasExcelHistorico, avisoCambioTerminal, motivosEntrada, detalleMov, refPedidoDeNombre, motivoDePedido, motivosPedido } from '../js/tabaco-core.js';
 
 const ANA = { id: 'p_ana', nombre: 'Ana' };
 const L = (ref, qty) => ({ ref, name: 'CARTON ' + ref, ean: '', qty });
@@ -88,4 +88,25 @@ test('una entrada de Cebelander suma al stock y su motivo sale en el detalle y e
   assert.equal(detalleMov(m), 'Llegada Cebelander');
   assert.equal(filasExcelHistorico(e.movs, { ok: true })[1][12], 'Llegada Cebelander');
   assert.equal((await verificarCadena(e.movs)).ok, true);
+});
+
+const pedidoDe = archivo => ({ archivo, ...refPedidoDeNombre(archivo) });
+
+test('motivoDePedido: sabe de quién es el pedido por el nombre del Excel', () => {
+  for (const a of ['COMPRA_CASEMATES_FT2600000989_ARC-00425075.xlsx', 'COMPRA_CASEMATES_FT2600001128_ARC-00479750 (1).xlsx', 'COMPRA_CISA_FT2026-123_ARC-00005678.xlsx', 'pedido casemates iberia.xlsx', 'cisa-260000101.xls'])
+    assert.equal(motivoDePedido(pedidoDe(a)), 'Llegada CISA', a);
+  for (const a of ['COMPRA_CEBELANDER_FT260000102_ARC-00012345.xlsx', 'Pedido 260000102 Cebelander S.L..xlsx', 'cebelander_diciembre.xlsx'])
+    assert.equal(motivoDePedido(pedidoDe(a)), 'Llegada Cebelander', a);
+});
+
+test('motivoDePedido: si no se puede saber, devuelve vacío (nunca CISA por defecto)', () => {
+  // «ARC» es lo que pone TransferScan cuando no conoce al proveedor; «PRECISA» y «FRANCISA» llevan CISA dentro y no lo son
+  for (const a of ['COMPRA_ARC_FT260000102_ARC-00012345.xlsx', 'COMPRA_EUROBODEGAS_FTR260438_ARC-01366680.xlsx', 'pedido.xlsx', 'lista precisa.xlsx', 'FRANCISA.xlsx', 'cisa y cebelander.xlsx', ''])
+    assert.equal(motivoDePedido(pedidoDe(a)), '', a);
+  assert.equal(motivoDePedido(null), '');
+});
+
+test('motivosPedido: lo que se ofrece al preguntar, sin «Vuelve de tienda»', () => {
+  assert.deepEqual(motivosPedido('TF'), ['Llegada CISA', 'Llegada Cebelander', 'Otro']);
+  for (const t of ['D', 'MSC', 'E']) assert.deepEqual(motivosPedido(t), ['Llegada CISA', 'Otro']);
 });

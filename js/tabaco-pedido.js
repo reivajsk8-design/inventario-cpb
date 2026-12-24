@@ -2,7 +2,7 @@
 import { openSheet, closeSheet, openQtySheet, toast, esc } from './ui.js';
 import { registrar } from './tabaco-store.js';
 import { beepMatch, beepError } from './camera-scanner.js';
-import { parseFilasPedido, refPedidoDeNombre, etiquetaPedido, nuevoId, fmtFecha, fmtHora, totalLineas, diferenciasPedido, resumenRecepcion } from './tabaco-core.js';
+import { parseFilasPedido, refPedidoDeNombre, etiquetaPedido, nuevoId, fmtFecha, fmtHora, totalLineas, diferenciasPedido, resumenRecepcion, motivoDePedido, motivosPedido } from './tabaco-core.js';
 import { elegirYLeerExcel, compartirTexto } from './tabaco-historico.js';   // la librería de Excel (y su lectura) vive en un solo sitio del módulo
 
 // Mientras se teclea el PIN (o se elige el archivo) otra ventana puede haber cambiado el registro
@@ -14,6 +14,8 @@ const mismoEstado = (ctx, e) => {
 };
 
 const arts = n => n + (n === 1 ? ' artículo' : ' artículos');
+// El rótulo de las incidencias nombra al proveedor del pedido (o «el proveedor» si no se sabe quién es).
+const incidenciasPara = p => 'Incidencias para ' + ({ 'Llegada CISA': 'CISA', 'Llegada Cebelander': 'Cebelander' }[motivoDePedido(p)] || 'el proveedor');
 
 // Texto del botón «📦 …» del inicio (y la línea de aviso cuando hay un pedido esperando el palé).
 export function textoBotonPedido(estado) {
@@ -63,7 +65,7 @@ function fichaPedido(ctx) {
     <div class="tb-pin-title">${esc(titulo)}</div>
     <div class="tb-pin-sub">Cargado el ${fmtFecha(p.cargado)} ${fmtHora(p.cargado)} · ${arts(lineas.length)} · ${totalLineas(lineas)} uds</div>
     ${avisos.length ? `<div class="tb-alert" style="margin-top:10px">⚠ Al cargar: ${esc(avisos.join(' · '))}</div>` : ''}
-    ${(p.avisos && p.avisos.sinCodigo) ? '<div class="tb-s" style="margin-top:6px">Lo que venga sin código no se puede pistolear: apúntalo en «Incidencias para CISA», dalo de alta en Proxium y hazlo entrar con «Entrada al almacén».</div>' : ''}
+    ${(p.avisos && p.avisos.sinCodigo) ? '<div class="tb-s" style="margin-top:6px">Lo que venga sin código no se puede pistolear: apúntalo en «' + incidenciasPara(p) + '», dalo de alta en Proxium y hazlo entrar con «Entrada al almacén».</div>' : ''}
     <button class="add-btn" id="tb-pd-contar" style="margin-top:12px">Empezar a contar</button>
     <button class="tb-btn" id="tb-pd-cambiar" style="width:100%;margin-top:8px;background:var(--surface2)">Cambiar el Excel</button>
     <button class="tb-danger" id="tb-pd-quitar" style="margin-top:8px">Quitar el pedido</button>`);
@@ -188,7 +190,7 @@ async function contarPedido(ctx) {
 }
 
 // Cerrar la recepción: lo que falta, lo que sobra y lo que no se contó (cuenta como NO recibido),
-// con las incidencias para CISA. Al confirmar se registra UNA entrada con lo recibido de verdad;
+// con las incidencias para el proveedor. Al confirmar se registra UNA entrada con lo recibido de verdad;
 // cada diferencia queda como descuadre «pedido» para regularizar. Después el pedido deja de esperarse.
 function cerrarRecepcion(ctx, e, rec, guardaBorrador) {
   const pedido = e.pedido;
@@ -208,17 +210,28 @@ function cerrarRecepcion(ctx, e, rec, guardaBorrador) {
   const filaDif = d => `<div class="tb-line"><div class="tb-n">${esc(d.name || d.ref)}<div class="tb-m">${esc(d.ref)} · pedido ${d.esperado} → recibido ${d.recibido}</div></div><div class="tb-q ${d.dif < 0 ? 'neg' : 'pos'}">${d.dif > 0 ? '+' : ''}${d.dif}</div></div>`;
   const bloque = (titulo, filas) => filas.length ? `<div class="tb-pin-sub" style="${ROT}">${esc(titulo)}</div><div class="tb-lines">${filas.map(filaDif).join('')}</div>` : '';
   let enviando = false;
+  // De quién es el pedido lo dice el nombre del Excel. Si no se sabe, se pregunta (sin nada marcado) y no se registra hasta elegir.
+  let motivo = motivoDePedido(pedido);
+  // Los botones van más altos y más claros que un chip normal: sobre la hoja, el gris de siempre no se distingue.
+  const botones = () => motivosPedido(e.terminal).map(m => `<button class="chip ${m === motivo ? 'on' : 'off'}" data-m="${esc(m)}" style="padding:11px 14px;font-size:0.8rem${m === motivo ? '' : ';background:var(--surface2);color:var(--text)'}">${esc(m)}</button>`).join('');
+  const pregunta = motivo ? '' : `<div class="tb-pin-sub" style="${ROT}">¿De quién es el pedido? El Excel no lo dice.</div><div class="chip-row" id="tb-pd-motivo" style="flex-wrap:wrap">${botones()}</div>`;
   openSheet(`
     <div class="tb-pin-title">Cerrar recepción</div>
     <div class="tb-pin-sub">${esc(sub)}</div>
     <div style="max-height:45vh;overflow:auto">${bloque('Faltan', faltan)}${bloque('Sobran', sobran)}${bloque('Sin contar: se dan por NO recibidos', sinContar)}</div>
-    <textarea class="tb-input" id="tb-pd-inc" rows="2" placeholder="Incidencias para CISA (golpeados, mal estado, bultos…)" style="margin-top:10px">${esc(rec.incidencias || '')}</textarea>
+    <textarea class="tb-input" id="tb-pd-inc" rows="2" placeholder="${esc(incidenciasPara(pedido))} (golpeados, mal estado, bultos…)" style="margin-top:10px">${esc(rec.incidencias || '')}</textarea>${pregunta}
     <button class="add-btn" id="tb-pd-conf" style="margin-top:10px">Confirmar entrada (${recibidoTotal} uds)</button>`);
   if (!conDif.length) beepMatch();
   // Mientras se registra, e.pedido está a null: guardar el borrador ahí escribiría el estado sin el pedido.
   document.getElementById('tb-pd-inc').addEventListener('input', ev => { rec.incidencias = ev.target.value; if (!enviando) guardaBorrador(); });
+  const chips = document.getElementById('tb-pd-motivo');
+  if (chips) chips.onclick = ev => {
+    const b = ev.target.closest('[data-m]'); if (!b || enviando) return;
+    motivo = b.dataset.m; chips.innerHTML = botones();
+  };
   document.getElementById('tb-pd-conf').onclick = async () => {
     if (enviando) return;
+    if (!motivo) return toast('Elige de quién es el pedido', 'red');
     if (!mismoEstado(ctx, e)) return;
     enviando = true;
     // Una sola escritura: la entrada se guarda YA sin el pedido pendiente. Si el móvil muere justo
@@ -232,7 +245,7 @@ function cerrarRecepcion(ctx, e, rec, guardaBorrador) {
         lineas: difs.filter(d => d.recibido > 0).map(d => ({ ref: d.ref, name: d.name, ean: d.ean, qty: d.recibido })),
         nota: (rec.incidencias || '').trim(),
         extra: {
-          motivo: 'Llegada CISA',
+          motivo,
           pedido: { id: pedido.id, archivo: pedido.archivo, proveedor: pedido.proveedor, factura: pedido.factura, arc: pedido.arc, cargado: pedido.cargado, nArticulos: n, esperadoTotal, recibidoTotal },
           esperado: lineas.map(l => ({ ref: l.ref, qty: l.qty })),
           diferencias: conDif,
@@ -250,7 +263,7 @@ function cerrarRecepcion(ctx, e, rec, guardaBorrador) {
   };
 }
 
-// El resguardo de la recepción (mismo estilo que el vale de una salida): para compartir con CISA / Jose.
+// El resguardo de la recepción (mismo estilo que el vale de una salida): para compartir con el proveedor / Jose.
 function mostrarResumen(ctx, mov) {
   const t = resumenRecepcion(mov);
   openSheet(`<div class="tb-pin-title">✅ Recepción registrada</div>

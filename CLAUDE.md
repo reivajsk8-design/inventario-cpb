@@ -68,7 +68,7 @@ C:\Inventario CPB\          ← GIT ROOT (producción)
     └── tutorial.js         ← Tutorial de primera vez
 └── tests/pedidos-core.test.mjs ← node --test (lógica de pedidos, 7 pruebas)
 └── tests/tabaco-core.test.mjs  ← node --test (núcleo del tabaco, 15 pruebas)
-└── tests/tabaco-terminales.test.mjs ← node --test (Tenerife en el tabaco y aviso al cambiar de terminal, 8 pruebas)
+└── tests/tabaco-terminales.test.mjs ← node --test (Tenerife en el tabaco, aviso al cambiar de terminal y proveedor del pedido, 13 pruebas)
 └── tests/tienda-core.test.mjs  ← node --test (precio por tienda Barcelona/Tenerife)
 ```
 
@@ -375,8 +375,10 @@ git push origin main
 - **Aviso al cambiar de terminal** (`avisoCambioTerminal(estado, nueva)` en `tabaco-core.js`): si el móvil ya tiene movimientos, pregunta antes (no bloquea) y nombra la terminal de los movimientos guardados, no la del ajuste. No se tocan movimientos, huella, PIN ni numeración de vales.
 - **Pruebas:** `node --test tests/*.test.mjs` 119 · navegador, `docs/superpowers/tests/` (solo en local): `humo_tabaco_tf.mjs` (60: recorrido entero con TF en un perfil limpio, el aviso, y la Terminal E comparada pantalla a pantalla con la versión publicada), `humo_tabaco.mjs` 230, `humo_pedido.mjs` 36, `humo_tienda.mjs` 16. Con `CPB_ROOT` se apunta a otra carpeta.
 
-### 2026-12-24 — 🚬 Motivo «Llegada Cebelander» en la entrada de Tenerife — EN LA RAMA `tabaco-cebelander`, SIN PUBLICAR (falta el OK de Jose)
+### 2026-12-24 — 🚬 «Llegada Cebelander»: en la entrada de Tenerife y en «Recibir pedido» — EN LA RAMA `tabaco-cebelander`, SIN PUBLICAR (falta el OK de Jose)
 - **Por qué:** en Tenerife el tabaco llega de dos proveedores: Casemates Iberia (que es CISA, le vale «Llegada CISA») y Cebelander S.L.
 - **Ahora:** los motivos salen de `motivosEntrada(terminal)` (`tabaco-core.js`): en un control TF se añade «Llegada Cebelander»; en D, MSC y E, los tres de siempre. La fila de motivos salta de línea si no cabe.
-- **«📦 Recibir pedido» no cambia:** sigue registrando la entrada como «Llegada CISA», sea del proveedor que sea.
-- **Pruebas:** 121 unitarias y `humo_tabaco_tf.mjs` 62 (la entrada de la Terminal E, idéntica).
+- **«📦 Recibir pedido»** ya no apunta siempre «Llegada CISA»: `motivoDePedido(pedido)` lo saca del nombre del Excel (CISA o CASEMATES → «Llegada CISA»; CEBELANDER → «Llegada Cebelander»). Si no lo dice, o nombra a los dos, la hoja «Cerrar recepción» pregunta «¿De quién es el pedido?» con `motivosPedido(terminal)`, sin nada marcado, y no registra hasta elegir.
+- **Ojo:** TransferScan no conoce a Cebelander y nombra su Excel `COMPRA_ARC_…`: ahí la app preguntará, salvo que se le ponga «Cebelander» en el nombre.
+- El rótulo de las incidencias nombra al proveedor del pedido. No cambian el conteo, las diferencias ni el stock.
+- **Pruebas:** 124 unitarias, `humo_pedido.mjs` 44 (parte D; el cierre de un pedido de CISA, idéntico), `humo_tabaco_tf.mjs` 62 y `humo_tabaco.mjs` 230.

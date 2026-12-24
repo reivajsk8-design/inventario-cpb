@@ -233,6 +233,21 @@ export function refPedidoDeNombre(nombre) {
   const m = /^COMPRA_([^_]+)_FT(.+?)_ARC-([^.\s()]+)(?:\s*\(\d+\))?\.xlsx?$/i.exec(String(nombre ?? ''));
   return m ? { proveedor: m[1], factura: m[2], arc: m[3] } : { proveedor: '', factura: '', arc: '' };
 }
+
+// De quién es un pedido, por el nombre de su Excel: 'Llegada CISA' (CISA o Casemates), 'Llegada Cebelander' o ''
+// si no se puede saber (no lo dice, o nombra a los dos). Con '' hay que preguntarlo: nunca se da por hecho.
+export function motivoDePedido(pedido) {
+  const p = pedido || {};
+  const t = ` ${p.proveedor || ''} ${p.archivo || ''} `.toUpperCase().replace(/[^A-Z0-9]+/g, ' ');   // palabras sueltas: «PRECISA» no es CISA
+  const cisa = / (CISA|CASEMATES?) /.test(t), cebelander = / CEBELANDER /.test(t);
+  return cisa === cebelander ? '' : cisa ? 'Llegada CISA' : 'Llegada Cebelander';
+}
+
+// Lo que se ofrece al preguntar de quién es un pedido: los motivos de su terminal, menos lo que vuelve de tienda.
+export function motivosPedido(terminal) {
+  return motivosEntrada(terminal).filter(m => m !== 'Vuelve de tienda');
+}
+
 // Cómo se nombra un pedido en pantalla y en el Excel: por su factura si la hay; si no, por el archivo.
 export function etiquetaPedido(pedido) {
   const p = pedido || {}, ft = String(p.factura ?? '').trim();
